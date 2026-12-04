@@ -44,8 +44,9 @@ test('off: one line, opens into a card with an ON button', async ($, on) => {
     expect(await ui.find({ key: 'power' })).toBeDefined()
     expect((await ui.find({ type: 'Text', text: /모드/ }))?.text).toContain('Ajou 먼저')
 
-    await ui.press({ key: 'expand' })
+    await ui.press({ key: 'collapse' })
     expect(await ui.find({ key: 'power' })).toBeUndefined()
+    expect(await ui.find({ key: 'expand' })).toBeDefined()
     await ui.unmount()
   }
 })

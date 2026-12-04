@@ -161,6 +161,17 @@ async function turnOff($: $): Promise<string> {
   return 'bhop OFF: 개인 계정만 써.'
 }
 
+/** A button's press: switch, and say so in one short toast. */
+async function togglePower($: $) {
+  if (await read($, isOn)) {
+    await turnOff($)
+    $.ui.toast('bhop OFF → 개인 계정')
+    return
+  }
+  const said = await turnOn($)
+  $.ui.toast((await read($, isOn)) ? 'bhop ON → Ajou' : said)
+}
+
 async function openPane($: $) {
   await Promise.all([refreshRules($), (await read($, isOn)) ? refreshBalance($) : undefined])
   await $.ui.open({ id: PANE, title: 'bazehop' })
@@ -212,18 +223,18 @@ export const register: Register = on => {
     const dot = !on_ ? '○' : r.kind === 'ajou' ? '●' : '◐'
     const left = b === null ? '' : ` · 잔액 ${fmt(b)}`
     const info = await read($, rules)
-    // The whole first line is the control that opens and closes the card, so
-    // no separate chevron button sits taller than the text beside it.
-    const head = (
-      <Button key="expand" plain onPress={() => update($, isExpanded, v => !v)}>
-        <Text bold={open}>bhop {dot} </Text>
-        <Text dimColor={!open}>{whereText(on_, r)}{on_ && !open ? left : ''} {open ? '▴' : '▾'}</Text>
-      </Button>
-    )
-    if (!open) return head
+    // Folded: the whole line is one button, nothing beside it to misalign.
+    // Open: plain text lines, then one row of buttons of the same kind.
+    if (!open) {
+      return (
+        <Button key="expand" onPress={() => update($, isExpanded, () => true)}>
+          <Text>bhop {dot} {whereText(on_, r)}{on_ ? left : ''} ▾</Text>
+        </Button>
+      )
+    }
     return (
       <Box flexDirection="column">
-        {head}
+        <Text bold>bhop {dot} {whereText(on_, r)}</Text>
         <Text dimColor>모드: {MODE}</Text>
         <Text dimColor>Ajou 잔액: {b === null ? '조회 전' : `${fmt(b)} / 8,000`} (웹 채팅도 같은 잔액을 써)</Text>
         <Text dimColor>baze.md: {rulesText(info)}</Text>
@@ -231,10 +242,12 @@ export const register: Register = on => {
           <Button
             key="power"
             label={on_ ? 'OFF로' : 'ON으로'}
-            onPress={async () => $.ui.toast(on_ ? await turnOff($) : await turnOn($))}
+            onPress={() => togglePower($)}
           />
           <Text> </Text>
           <Button key="pane" label="자세히" onPress={() => openPane($)} />
+          <Text> </Text>
+          <Button key="collapse" label="접기" onPress={() => update($, isExpanded, () => false)} />
         </Box>
       </Box>
     )
@@ -268,7 +281,7 @@ export const register: Register = on => {
         ))}
         <Text> </Text>
         <Box>
-          <Button key="power" label={on_ ? 'OFF로' : 'ON으로'} onPress={async () => $.ui.toast(on_ ? await turnOff($) : await turnOn($))} />
+          <Button key="power" label={on_ ? 'OFF로' : 'ON으로'} onPress={() => togglePower($)} />
           <Text> </Text>
           <Button key="refresh" label="새로고침" onPress={() => Promise.all([refreshBalance($), refreshRules($)])} />
         </Box>
