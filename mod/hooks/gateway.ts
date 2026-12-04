@@ -32,7 +32,7 @@ export function stripPrivate(text: string): string {
 }
 
 /** Strips private text from every string in the request, deep. */
-function scrub(value: unknown): unknown {
+export function scrub(value: unknown): unknown {
   if (typeof value === 'string') return stripPrivate(value)
   if (Array.isArray(value)) return value.map(scrub)
   if (value && typeof value === 'object') {
