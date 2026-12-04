@@ -211,26 +211,19 @@ export const register: Register = on => {
     const open = await read($, isExpanded)
     const dot = !on_ ? '○' : r.kind === 'ajou' ? '●' : '◐'
     const left = b === null ? '' : ` · 잔액 ${fmt(b)}`
-    const toggle = (
-      <Button key="expand" label={open ? '▴' : '▾'} onPress={() => update($, isExpanded, v => !v)} />
-    )
-    if (!open) {
-      return (
-        <Box>
-          <Text>bhop {dot} </Text>
-          <Text dimColor>{whereText(on_, r)}{on_ ? left : ''} </Text>
-          {toggle}
-        </Box>
-      )
-    }
     const info = await read($, rules)
+    // The whole first line is the control that opens and closes the card, so
+    // no separate chevron button sits taller than the text beside it.
+    const head = (
+      <Button key="expand" plain onPress={() => update($, isExpanded, v => !v)}>
+        <Text bold={open}>bhop {dot} </Text>
+        <Text dimColor={!open}>{whereText(on_, r)}{on_ && !open ? left : ''} {open ? '▴' : '▾'}</Text>
+      </Button>
+    )
+    if (!open) return head
     return (
       <Box flexDirection="column">
-        <Box>
-          <Text bold>bhop {dot} </Text>
-          <Text>{whereText(on_, r)} </Text>
-          {toggle}
-        </Box>
+        {head}
         <Text dimColor>모드: {MODE}</Text>
         <Text dimColor>Ajou 잔액: {b === null ? '조회 전' : `${fmt(b)} / 8,000`} (웹 채팅도 같은 잔액을 써)</Text>
         <Text dimColor>baze.md: {rulesText(info)}</Text>
@@ -238,7 +231,6 @@ export const register: Register = on => {
           <Button
             key="power"
             label={on_ ? 'OFF로' : 'ON으로'}
-            variant={on_ ? 'secondary' : 'primary'}
             onPress={async () => $.ui.toast(on_ ? await turnOff($) : await turnOn($))}
           />
           <Text> </Text>
