@@ -238,7 +238,9 @@ export const register: Register = on => {
         <Text dimColor>모드: {MODE}</Text>
         <Text dimColor>Ajou 잔액: {b === null ? '조회 전' : `${fmt(b)} / 8,000`} (웹 채팅도 같은 잔액을 써)</Text>
         <Text dimColor>baze.md: {rulesText(info)}</Text>
-        <Box>
+        {/* A desktop button stands taller than a text row: leave it a row of
+            its own above, or it covers the line before (as in the pane). */}
+        <Box marginTop={1}>
           <Button
             key="power"
             label={on_ ? 'OFF로' : 'ON으로'}
