@@ -16,6 +16,8 @@ if (!BIN) throw new Error('set CLAUDE_BIN to a Claude Code 2.1.334+ binary')
 const PERSONAL_TOKEN = 'PERSONAL_TOKEN_SECRET'
 const AJOU_KEY = 'AJOU_TEST_KEY'
 const PRIVATE_LABEL = "(user's private global instructions for all projects)"
+const COMMON_RULE = 'COMMON_BAZE_RULE_7f3'
+const PROJECT_RULE = 'PROJECT_BAZE_RULE_9c1'
 
 function sse(res, text) {
   const ev = [
@@ -59,6 +61,8 @@ function server(name, answer) {
 
 function run(prompts, env) {
   const cwd = mkdtempSync(join(tmpdir(), 'bhop-e2e-'))
+  writeFileSync(join(cwd, 'baze.md'), `- ${PROJECT_RULE}
+`)
   const line = p => JSON.stringify({ type: 'user', message: { role: 'user', content: p } }) + '\n'
   return new Promise(ok => {
     const child = spawn(BIN, ['--plugin-dir', MOD, '--model', 'claude-haiku-5-5', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'], { cwd, env })
@@ -94,6 +98,10 @@ function run(prompts, env) {
 const checks = []
 const check = (name, ok, extra = '') => checks.push({ name, ok, extra })
 
+const bhopDir = mkdtempSync(join(tmpdir(), 'bhop-e2e-home-'))
+writeFileSync(join(bhopDir, 'baze.md'), `- ${COMMON_RULE}
+`)
+
 async function scenario(label, gwAnswer, prompts) {
   const personal = await server('personal', {})
   const gw = await server('ajou', gwAnswer)
@@ -104,6 +112,7 @@ async function scenario(label, gwAnswer, prompts) {
     ANTHROPIC_AUTH_TOKEN: PERSONAL_TOKEN,
     BAZE_API_KEY: AJOU_KEY,
     BAZE_API_BASE: gw.url,
+    BHOP_DIR: bhopDir,
   })
   const r = await run(prompts, env)
   personal.close()
@@ -126,13 +135,21 @@ function noLeak(s, req) {
   const r = await scenario('off', {}, ['hi'])
   check('off: answered by personal', r.results[0] === 'FROM_personal', r.results[0])
   check('off: gateway untouched', r.gw.length === 0)
+  check('off: personal never gets baze.md', r.personal.every(q => !q.body.includes(COMMON_RULE) && !q.body.includes(PROJECT_RULE)))
 }
 // 2. on: to the gateway, scrubbed
 {
-  const r = await scenario('on', {}, ['/bhop on', 'hi'])
-  check('on: answered by Ajou', r.results.at(-1) === 'FROM_ajou', JSON.stringify(r.results))
+  const r = await scenario('on', {}, ['/bhop on', 'hi', '/bhop status'])
+  check('on: answered by Ajou', r.results[1] === 'FROM_ajou', JSON.stringify(r.results))
+  check('on: status lists both baze.md files', /공통 있음.*프로젝트 있음/.test(r.results[2] ?? ''), r.results[2])
   check('on: personal untouched', r.personal.length === 0, `${r.personal.length} requests`)
-  if (r.gw[0]) noLeak('on', r.gw[0])
+  if (r.gw[0]) {
+    noLeak('on', r.gw[0])
+    const system = JSON.stringify(JSON.parse(r.gw[0].body).system)
+    check('on: common baze.md sent', system.includes(COMMON_RULE))
+    check('on: project baze.md sent', system.includes(PROJECT_RULE))
+    check('on: common before project', system.indexOf(COMMON_RULE) < system.indexOf(PROJECT_RULE))
+  }
   else check('on: gateway got a request', false)
 }
 // 3. 402: same request to personal, then stays personal
@@ -141,6 +158,7 @@ function noLeak(s, req) {
   check('402: first prompt answered by personal', r.results[1] === 'FROM_personal', JSON.stringify(r.results))
   check('402: second prompt answered by personal', r.results[2] === 'FROM_personal', JSON.stringify(r.results) + ' personal=' + r.personal.length)
   check('402: gateway tried once only', r.gw.length === 1, `${r.gw.length} requests`)
+  check('402: personal never gets baze.md', r.personal.every(q => !q.body.includes(COMMON_RULE) && !q.body.includes(PROJECT_RULE)))
 }
 // 4. 400 (filter): not handed to personal
 {

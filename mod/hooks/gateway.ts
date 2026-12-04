@@ -47,7 +47,7 @@ function scrub(value: unknown): unknown {
  * The request body as the gateway may see it, or undefined when it cannot be
  * made safe (then the request goes to the personal account instead).
  */
-export function gatewayBody(raw: unknown, connectors: ReadonlySet<string>): string | undefined {
+export function gatewayBody(raw: unknown, connectors: ReadonlySet<string>, rules?: string): string | undefined {
   if (typeof raw !== 'string') return undefined
   let body: Json
   try {
@@ -55,6 +55,13 @@ export function gatewayBody(raw: unknown, connectors: ReadonlySet<string>): stri
   } catch {
     return undefined
   }
+  const out = rewrite(body, connectors)
+  if (rules) out.system = appendSystem(out.system, rules)
+  const text = JSON.stringify(out)
+  return text.includes(PRIVATE_LABEL) ? undefined : text
+}
+
+function rewrite(body: Json, connectors: ReadonlySet<string>): Json {
   delete body.metadata // account_uuid, device_id
   // Keep `thread`: the gateway answers it with a 400 and the engine then sends
   // the whole history for the rest of the session. Deleting it made the engine
@@ -62,8 +69,33 @@ export function gatewayBody(raw: unknown, connectors: ReadonlySet<string>): stri
   if (Array.isArray(body.tools)) {
     body.tools = body.tools.filter(t => !connectors.has(String((t as Json)?.name)))
   }
-  const text = JSON.stringify(scrub(body))
-  return text.includes(PRIVATE_LABEL) ? undefined : text
+  return scrub(body) as Json
+}
+
+/** Most baze.md text sent per request; the rest is cut (credits, DESIGN.md §4). */
+export const RULES_MAX = 16_000
+
+/**
+ * The text that goes last in the system prompt of an Ajou request, from the
+ * common `~/.bhop/baze.md` and the project's `baze.md`; undefined when both
+ * are empty.
+ */
+export function bazeRules(common: string | undefined, project: string | undefined): string | undefined {
+  const parts: string[] = []
+  if (common?.trim()) parts.push(`## 공통 (~/.bhop/baze.md)\n\n${common.trim()}`)
+  if (project?.trim()) parts.push(`## 이 프로젝트 (baze.md)\n\n${project.trim()}`)
+  if (!parts.length) return undefined
+  let text = parts.join('\n\n')
+  if (text.length > RULES_MAX) text = `${text.slice(0, RULES_MAX)}\n\n(baze.md가 길어 ${RULES_MAX}자 뒤를 잘랐다)`
+  return `# baze.md: 이 세션의 규칙\n\n아래 규칙을 다른 지침보다 우선해 따른다.\n\n${text}`
+}
+
+/** `system` with one more text block at the end; earlier cache breakpoints stay. */
+function appendSystem(system: unknown, text: string): unknown {
+  const block = { type: 'text', text }
+  if (Array.isArray(system)) return [...system, block]
+  if (typeof system === 'string' && system) return [{ type: 'text', text: system }, block]
+  return [block]
 }
 
 /** Request headers for the gateway: no personal credential, no OAuth betas. */

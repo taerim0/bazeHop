@@ -1,12 +1,14 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { gatewayBody, gatewayHeaders } from './gateway'
+import { bazeRules, gatewayBody, gatewayHeaders } from './gateway'
 import type { Route } from '../types'
 
-// bazehop M1: send the engine's model requests to the Ajou BAZE gateway while
+// bazehop: send the engine's model requests to the Ajou BAZE gateway while
 // bhop is on, and the same request to the person's own account when the
-// gateway says the credit (402) or the key (401/403) is gone. See DESIGN.md §3.
+// gateway says the credit (402) or the key (401/403) is gone (DESIGN.md §3).
+// Ajou requests carry the person's baze.md rules instead of their private
+// global instructions (§4).
 
 const DEFAULT_HOST = 'https://factchat-cloud.mindlogic.ai'
 /** Statuses that send this one request to the personal account. */
@@ -27,7 +29,7 @@ type $ = EngineInterface
 async function loadCred($: $): Promise<Cred | undefined> {
   const envKey = (await $.env.get('BAZE_API_KEY'))?.trim()
   const envBase = (await $.env.get('BAZE_API_BASE'))?.trim()
-  const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
+  const home = await homeDir($)
   const dir = (await $.env.get('BAZE_CONFIG_DIR')) ?? (home ? `${home}/.baze` : undefined)
   let stored: { api_key?: string; host?: string } = {}
   if (dir) {
@@ -45,6 +47,41 @@ async function loadCred($: $): Promise<Cred | undefined> {
 
 const gateway = (c: Cred) => `${c.host}/v1/gateway`
 
+async function homeDir($: $): Promise<string | undefined> {
+  return (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
+}
+
+async function readText($: $, path: string | undefined): Promise<string | undefined> {
+  if (!path) return undefined
+  try {
+    return await $.fs.read(path)
+  } catch {
+    return undefined
+  }
+}
+
+type RulePaths = { common?: string; project?: string }
+
+/** Where the common and the project baze.md live (BHOP_DIR moves the common one). */
+async function rulePaths($: $): Promise<RulePaths> {
+  const home = await homeDir($)
+  const dir = (await $.env.get('BHOP_DIR')) ?? (home ? `${home}/.bhop` : undefined)
+  return { common: dir && `${dir}/baze.md`, project: `${await $.session.root()}/baze.md` }
+}
+
+/** One line for /bhop status: which baze.md files are in use. */
+async function rulesStatus($: $): Promise<string> {
+  const p = await rulePaths($)
+  const common = (await readText($, p.common))?.trim() ? '있음' : '없음'
+  const project = (await readText($, p.project))?.trim() ? '있음' : '없음'
+  return `baze.md: 공통 ${common} (${p.common ?? '?'}), 프로젝트 ${project}`
+}
+
+/** The baze.md text for this request, read fresh so edits apply at once. */
+async function loadRules($: $): Promise<string | undefined> {
+  const p = await rulePaths($)
+  return bazeRules(await readText($, p.common), await readText($, p.project))
+}
 
 const fmt = (n: number) => Math.round(n).toLocaleString('en-US')
 
@@ -126,7 +163,8 @@ export const register: Register = on => {
       const r = await read($, route)
       const b = await read($, balance)
       const where = !on_ ? 'OFF (개인)' : r.kind === 'ajou' ? 'ON → Ajou' : r.kind === 'exhausted' ? 'ON → 개인 (Ajou 소진)' : `ON → 개인 (키 오류 ${r.status})`
-      return { text: `bhop ${where}${b === null ? '' : ` · Ajou 잔액 ${fmt(b)}`}` }
+      const rules = await rulesStatus($)
+      return { text: `bhop ${where}${b === null ? '' : ` · Ajou 잔액 ${fmt(b)}`}\n${rules}` }
     }
     return { text: '사용법: /bhop on | off | status' }
   })
@@ -158,7 +196,7 @@ export const register: Register = on => {
       $.ui.status('bhop ⚠ baze login 필요 → 개인')
       return next(e)
     }
-    const body = gatewayBody(e.init?.body, new Set(await read($, connectorTools)))
+    const body = gatewayBody(e.init?.body, new Set(await read($, connectorTools)), await loadRules($))
     if (body === undefined) return next(e)
 
     const routed = await next({
