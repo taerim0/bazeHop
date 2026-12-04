@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { PRIVATE_LABEL, gatewayBody, gatewayHeaders, stripPrivate } from '../hooks/gateway.ts'
+import { PRIVATE_LABEL, RULES_MAX, bazeRules, gatewayBody, gatewayHeaders, stripPrivate } from '../hooks/gateway.ts'
 
 const END = '</' + 'system-reminder>'
 const reminder = [
@@ -90,4 +90,33 @@ test('gatewayHeaders swaps credentials for the Ajou key and drops OAuth betas', 
 test('gatewayHeaders drops anthropic-beta when only OAuth betas were there', () => {
   const out = gatewayHeaders({ 'anthropic-beta': 'oauth-2025-04-20' }, 'AJOU')
   assert.equal(out['anthropic-beta'], undefined)
+})
+
+test('bazeRules joins the common and the project file, or gives nothing', () => {
+  assert.equal(bazeRules(undefined, undefined), undefined)
+  assert.equal(bazeRules(' \t ', ''), undefined)
+  const both = bazeRules('COMMON_RULE', 'PROJECT_ONLY_RULE')
+  assert.ok(both.indexOf('COMMON_RULE') < both.indexOf('PROJECT_ONLY_RULE'))
+  assert.ok(bazeRules(undefined, 'P').includes('P'))
+})
+
+test('bazeRules cuts a very long baze.md', () => {
+  const out = bazeRules('x'.repeat(RULES_MAX * 2), undefined)
+  assert.ok(out.length < RULES_MAX + 500)
+})
+
+test('gatewayBody puts the rules last in system and keeps cache breakpoints', () => {
+  const cached = { type: 'text', text: 'engine prompt', cache_control: { type: 'ephemeral' } }
+  const fromArray = JSON.parse(gatewayBody(JSON.stringify({ system: [cached] }), new Set(), 'RULES'))
+  assert.deepEqual(fromArray.system[0], cached)
+  assert.deepEqual(fromArray.system.at(-1), { type: 'text', text: 'RULES' })
+
+  const fromString = JSON.parse(gatewayBody(JSON.stringify({ system: 'S' }), new Set(), 'RULES'))
+  assert.deepEqual(fromString.system, [{ type: 'text', text: 'S' }, { type: 'text', text: 'RULES' }])
+
+  const none = JSON.parse(gatewayBody(JSON.stringify({}), new Set(), 'RULES'))
+  assert.deepEqual(none.system, [{ type: 'text', text: 'RULES' }])
+
+  const without = JSON.parse(gatewayBody(JSON.stringify({ system: 'S' }), new Set()))
+  assert.equal(without.system, 'S')
 })
