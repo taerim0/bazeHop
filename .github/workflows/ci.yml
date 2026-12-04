@@ -40,7 +40,7 @@ jobs:
         run: npx -y -p typescript@${TYPESCRIPT_VERSION} tsc --noEmit --strict --noUncheckedIndexedAccess --target es2023 --lib es2023 mod/hooks/gateway.ts
 
   mod:
-    name: Mod (validate + e2e on fake servers)
+    name: Mod (validate + UI + e2e on fake servers)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -55,6 +55,10 @@ jobs:
 
       - name: Validate the mod
         run: claude plugin validate mod
+
+      # The band and the pane, on the engine's own test kit.
+      - name: UI tests
+        run: claude plugin test mod
 
       # Two local fake servers stand for the personal API and the Ajou
       # gateway; no real key or account is used and nothing leaves the runner.

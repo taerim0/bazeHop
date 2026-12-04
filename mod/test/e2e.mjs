@@ -141,7 +141,7 @@ function noLeak(s, req) {
 {
   const r = await scenario('on', {}, ['/bhop on', 'hi', '/bhop status'])
   check('on: answered by Ajou', r.results[1] === 'FROM_ajou', JSON.stringify(r.results))
-  check('on: status lists both baze.md files', /공통 있음.*프로젝트 있음/.test(r.results[2] ?? ''), r.results[2])
+  check('on: status lists both baze.md files', /공통 ✓ · 프로젝트 ✓/.test(r.results[2] ?? ''), r.results[2])
   check('on: personal untouched', r.personal.length === 0, `${r.personal.length} requests`)
   if (r.gw[0]) {
     noLeak('on', r.gw[0])
