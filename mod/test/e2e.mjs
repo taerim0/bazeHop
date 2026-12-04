@@ -2,7 +2,7 @@
 // stands for the personal Anthropic API, one for the Ajou gateway. Nothing
 // leaves this machine.
 //
-//   CLAUDE_BIN=<claude.exe 2.1.334+> node mod/test/e2e.mjs
+//   CLAUDE_BIN=<Claude Code 2.1.334+ binary> node mod/test/e2e.mjs
 import { spawn } from 'node:child_process'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
