@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The mod's http.fetch hook needs a recent engine: 2.1.319 never raises it,
+  # 2.1.334 and 2.1.336 do. Raise this by hand.
+  CLAUDE_CODE_VERSION: "2.1.336"
+  TYPESCRIPT_VERSION: "5.9.3"
+
+jobs:
+  unit:
+    name: Unit + types (gateway rewrites)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Unit tests
+        run: node --test mod/test/gateway.unit.mjs
+
+      # Only the engine-free module: register.ts needs the engine's own types,
+      # which are not ours to commit. Check it locally against them.
+      - name: Type-check gateway.ts
+        run: npx -y -p typescript@${TYPESCRIPT_VERSION} tsc --noEmit --strict --noUncheckedIndexedAccess --target es2023 --lib es2023 mod/hooks/gateway.ts
+
+  mod:
+    name: Mod (validate + e2e on fake servers)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Install Claude Code ${{ env.CLAUDE_CODE_VERSION }}
+        run: npm install -g --no-audit --no-fund @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}
+
+      - name: Validate the mod
+        run: claude plugin validate mod
+
+      # Two local fake servers stand for the personal API and the Ajou
+      # gateway; no real key or account is used and nothing leaves the runner.
+      - name: End-to-end routing
+        run: CLAUDE_BIN="$(command -v claude)" node mod/test/e2e.mjs
