@@ -32,12 +32,12 @@ jobs:
           node-version: "24"
 
       - name: Unit tests
-        run: node --test mod/test/gateway.unit.mjs
+        run: node --test mod/test/gateway.unit.mjs mod/test/guard.unit.mjs
 
       # Only the engine-free module: register.ts needs the engine's own types,
       # which are not ours to commit. Check it locally against them.
-      - name: Type-check gateway.ts
-        run: npx -y -p typescript@${TYPESCRIPT_VERSION} tsc --noEmit --strict --noUncheckedIndexedAccess --target es2023 --lib es2023 mod/hooks/gateway.ts
+      - name: Type-check the engine-free modules
+        run: npx -y -p typescript@${TYPESCRIPT_VERSION} tsc --noEmit --strict --noUncheckedIndexedAccess --target es2023 --lib es2023 mod/hooks/gateway.ts mod/hooks/guard.ts
 
   mod:
     name: Mod (validate + UI + e2e on fake servers)

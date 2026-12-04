@@ -20,7 +20,7 @@ const BAND = {
 const SURFACES = ['terminal', 'desktop'] as const
 
 /** Stands for the engine: a key in the env, an empty disk, a gateway with credit. */
-function engine(on: any, opts: { key?: string } = {}) {
+function engine(on: any, opts: { key?: string; history?: unknown[]; answer?: string } = {}) {
   const env: Record<string, string | undefined> = { BAZE_API_KEY: opts.key, BAZE_API_BASE: 'http://gw.test', HOME: '/home/u' }
   on('env.get', (_: unknown, e: { name: string }) => ({ value: env[e.name] }))
   on('fs.read', () => ({ value: '' }))
@@ -31,6 +31,13 @@ function engine(on: any, opts: { key?: string } = {}) {
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('clock.now', () => ({ value: Date.UTC(2026, 11, 4, 6, 0) }))
   on('clock.every', () => ({ value: { cancel() {} } }))
+  on('session.messages', () => ({ value: opts.history ?? [] }))
+  // $.ui.ask is an AskUserQuestion call: answer it as the person would.
+  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) =>
+    opts.answer === undefined
+      ? { deny: 'no one to ask' }
+      : { result: { answers: { [e.questions?.[0]?.question ?? '']: opts.answer } } },
+  )
 }
 
 test('off: one line, opens into a card with an ON button', async ($, on) => {
@@ -102,4 +109,50 @@ test('the pane lists the switch log', async ($, on) => {
   expect(await pane.find({ type: 'Text', text: /ON → Ajou/ })).toBeDefined()
   expect(await pane.find({ type: 'Text', text: /OFF → 개인/ })).toBeDefined()
   await pane.unmount()
+})
+
+const ENV_READ = [
+  { role: 'assistant', content: [{ type: 'tool_use', id: 't', name: 'Read', input: { file_path: '/proj/.env' } }] },
+  { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: 'TOKEN=x' }] },
+]
+
+async function pressOn($: any) {
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await ui.press({ key: 'expand' })
+  await ui.press({ key: 'power' })
+  const line = (await ui.find({ type: 'Text', text: /bhop/ }))?.text
+  await ui.unmount()
+  return line
+}
+
+test('ON asks first when the conversation holds a blocked path; no stays off', async ($, on) => {
+  engine(on, { key: 'K', history: ENV_READ, answer: '켜지 않기' })
+  expect(await pressOn($)).toContain('OFF')
+})
+
+test('ON asks first; yes turns it on', async ($, on) => {
+  engine(on, { key: 'K', history: ENV_READ, answer: '그래도 켜기' })
+  expect(await pressOn($)).toContain('ON · Ajou')
+})
+
+test('ON with no one to ask stays off', async ($, on) => {
+  engine(on, { key: 'K', history: ENV_READ })
+  expect(await pressOn($)).toContain('OFF')
+})
+
+test('while on, a tool call on a blocked path is refused; others pass', async ($, on) => {
+  engine(on, { key: 'K' })
+  on('tool.call', () => ({ result: { text: 'ran' } }))
+  await pressOn($)
+  const denied: any = await $.tool.call({ tool: 'Read', file_path: '/proj/.env' })
+  expect(String(denied.deny ?? denied.text)).toContain('차단 경로(.env)')
+  const ran: any = await $.tool.call({ tool: 'Read', file_path: '/proj/README.md' })
+  expect(ran.deny).toBeUndefined()
+})
+
+test('while off, blocked paths are not refused', async ($, on) => {
+  engine(on, { key: 'K' })
+  on('tool.call', () => ({ result: { text: 'ran' } }))
+  const ran: any = await $.tool.call({ tool: 'Read', file_path: '/proj/.env' })
+  expect(ran.deny).toBeUndefined()
 })

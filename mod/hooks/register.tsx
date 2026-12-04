@@ -1,7 +1,8 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { bazeRules, gatewayBody, gatewayHeaders } from './gateway'
+import { bazeRules, gatewayBody, gatewayHeaders, scrub } from './gateway'
+import { blockedInHistory, blockedTool, parseRules, type Rule } from './guard'
 import type { Route, RulesInfo, Switch } from '../types'
 
 // bazehop: send the engine's model requests to the Ajou BAZE gateway while
@@ -84,6 +85,23 @@ async function refreshRules($: $): Promise<RulesInfo> {
   return info
 }
 
+/** Blocked-path rules: the defaults and `~/.bhop/blocked` (DESIGN.md §4). */
+async function loadBlock($: $): Promise<Rule[]> {
+  const home = await homeDir($)
+  const dir = (await $.env.get('BHOP_DIR')) ?? (home ? `${home}/.bhop` : undefined)
+  return parseRules(await readText($, dir && `${dir}/blocked`), home)
+}
+
+/** Blocked paths the conversation so far already holds, as Ajou would see it. */
+async function blockedSoFar($: $): Promise<string[]> {
+  try {
+    const messages = await $.session.messages({ as: 'api' })
+    return blockedInHistory(scrub(messages), await loadBlock($))
+  } catch {
+    return []
+  }
+}
+
 /** The baze.md text for this request, read fresh so edits apply at once. */
 async function loadRules($: $): Promise<string | undefined> {
   const p = await rulePaths($)
@@ -130,7 +148,7 @@ async function refreshBalance($: $) {
     if (r.kind === 'exhausted' && left >= RESUME_AT) {
       await update($, route, () => ({ kind: 'ajou' }) as Route)
       await logSwitch($, `잔액 ${fmt(left)} → 다시 Ajou`)
-      $.ui.toast(`bhop: Ajou 잔액 ${fmt(left)} → 다시 Ajou로`)
+      $.ui.toast(`bhop: Ajou 잔액이 ${fmt(left)}로 회복되어 다시 Ajou로 보냅니다.`)
     }
   } catch {
     // offline: keep the last figure
@@ -143,14 +161,27 @@ function startPoll($: $) {
 }
 
 /** Turns bhop on; the message to show, or why it stayed off. */
-async function turnOn($: $): Promise<string> {
-  if (!(await loadCred($))) return `bhop: Ajou 키가 없어. 먼저 ${LOGIN}을 실행해.`
+async function turnOn($: $, force = false): Promise<string> {
+  if (!(await loadCred($))) return `bhop: Ajou 키가 없습니다. 먼저 ${LOGIN}을 실행해 주십시오.`
+  const hits = force ? [] : await blockedSoFar($)
+  if (hits.length) {
+    const yes = '그래도 켜기'
+    let answer: string | undefined
+    try {
+      answer = await $.ui.ask(`이 대화에 차단 경로(${hits.join(', ')})의 내용이 있습니다. 켜면 지금까지의 대화 전체가 Ajou 게이트웨이로 전송됩니다. 켜시겠습니까?`, ['켜지 않기', yes])
+    } catch {
+      // dismissed, or no one to ask (-p): stay off
+    }
+    if (answer !== yes) {
+      return `bhop: 켜지 않았습니다. 이 대화에 차단 경로(${hits.join(', ')})의 내용이 있습니다. 새 세션에서 켜거나, 그래도 켜려면 /bhop on force를 입력해 주십시오.`
+    }
+  }
   await update($, isOn, () => true)
   await update($, route, () => ({ kind: 'ajou' }) as Route)
   await logSwitch($, 'ON → Ajou')
   startPoll($)
   await Promise.all([refreshBalance($), refreshRules($)])
-  return 'bhop ON: 이 세션의 모델 요청을 Ajou 크레딧으로 보내. 소진되면 개인 계정으로 넘어가. 이미 대화에 있는 내용도 Ajou로 전송돼.'
+  return 'bhop ON: 이 세션의 모델 요청을 Ajou 크레딧으로 보냅니다. 소진되면 개인 계정으로 넘어갑니다. 이미 대화에 있는 내용도 Ajou로 전송됩니다.'
 }
 
 async function turnOff($: $): Promise<string> {
@@ -158,7 +189,7 @@ async function turnOff($: $): Promise<string> {
   await logSwitch($, 'OFF → 개인')
   poll?.cancel()
   poll = undefined
-  return 'bhop OFF: 개인 계정만 써.'
+  return 'bhop OFF: 개인 계정만 사용합니다.'
 }
 
 /** A button's press: switch, and say so in one short toast. */
@@ -181,7 +212,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'bhop',
-      description: 'bazehop: Ajou 크레딧 먼저 쓰기 (on | off | status | panel)',
+      description: 'bazehop: Ajou 크레딧을 먼저 사용합니다 (on | off | status | panel)',
       argumentHint: 'on | off | status | panel',
     })
     $.ui.status(undefined) // the band replaced the status line
@@ -196,11 +227,11 @@ export const register: Register = on => {
 
   on('command.run', { command: 'bhop' }, async ($, e) => {
     const arg = e.args.trim().toLowerCase()
-    if (arg === 'on') return { text: await turnOn($) }
+    if (arg === 'on' || arg === 'on force') return { text: await turnOn($, arg === 'on force') }
     if (arg === 'off') return { text: await turnOff($) }
     if (arg === 'panel') {
       await openPane($)
-      return { text: 'bhop 패널을 열었어.' }
+      return { text: 'bhop 패널을 열었습니다.' }
     }
     if (arg === '' || arg === 'status') {
       if (await read($, isOn)) await refreshBalance($)
@@ -236,7 +267,7 @@ export const register: Register = on => {
       <Box flexDirection="column">
         <Text bold>bhop {dot} {whereText(on_, r)}</Text>
         <Text dimColor>모드: {MODE}</Text>
-        <Text dimColor>Ajou 잔액: {b === null ? '조회 전' : `${fmt(b)} / 8,000`} (웹 채팅도 같은 잔액을 써)</Text>
+        <Text dimColor>Ajou 잔액: {b === null ? '조회 전' : `${fmt(b)} / 8,000`} (웹 채팅도 같은 잔액을 사용합니다)</Text>
         <Text dimColor>baze.md: {rulesText(info)}</Text>
         {/* A desktop button stands taller than a text row: leave it a row of
             its own above, or it covers the line before (as in the pane). */}
@@ -270,7 +301,7 @@ export const register: Register = on => {
         <Text> </Text>
         <Text bold>Ajou 잔액</Text>
         <Text>{b === null ? '조회 전' : `${fmt(b)} / 8,000 크레딧`}</Text>
-        <Text dimColor>매월 1일 8,000으로 리셋. 웹 채팅(아주LLM)도 같은 잔액을 써.</Text>
+        <Text dimColor>매월 1일 8,000으로 초기화됩니다. 웹 채팅(아주LLM)도 같은 잔액을 사용합니다.</Text>
         <Text> </Text>
         <Text bold>baze.md (Ajou 요청에만 들어감)</Text>
         <Text>공통 {info?.hasCommon ? '✓' : '✗'} {info?.common ?? ''}</Text>
@@ -290,6 +321,18 @@ export const register: Register = on => {
         <Text dimColor>명령: /bhop on | off | status | panel</Text>
       </Box>
     )
+  })
+
+  // While requests go to Ajou, a tool call may not touch a blocked path: what
+  // it read would go to the gateway with the next request (DESIGN.md §4).
+  on('tool.call', async ($, e, next) => {
+    if (!(await read($, isOn)) || (await read($, route)).kind !== 'ajou') return next(e)
+    const hit = blockedTool(e.tool, e as unknown as Record<string, unknown>, await loadBlock($))
+    if (!hit) return next(e)
+    await logSwitch($, `차단: ${e.tool} (${hit})`)
+    return {
+      deny: `bhop: Ajou로 보내는 중에는 차단 경로(${hit})를 다루지 않습니다. 필요하면 사용자에게 /bhop off 후 다시 요청해 달라고 안내해 주십시오.`,
+    }
   })
 
   // Record which tools come from claude.ai connectors, so a routed request
@@ -318,7 +361,7 @@ export const register: Register = on => {
     if (!cred) {
       await update($, route, () => ({ kind: 'no-key' }) as Route)
       await logSwitch($, 'Ajou 키 없음 → 개인')
-      $.ui.toast(`bhop: Ajou 키가 없어 개인 계정으로 보내. ${LOGIN} 후 ON으로 다시 켜.`)
+      $.ui.toast(`bhop: Ajou 키가 없어 개인 계정으로 보냅니다. ${LOGIN} 후 다시 켜 주십시오.`)
       return next(e)
     }
     const body = gatewayBody(e.init?.body, new Set(await read($, connectorTools)), await loadRules($))
@@ -344,11 +387,11 @@ export const register: Register = on => {
     if (status === 402) {
       await update($, route, () => ({ kind: 'exhausted', at: Date.now() }) as Route)
       await logSwitch($, 'Ajou 소진(402) → 개인')
-      $.ui.toast('bhop: Ajou 크레딧 소진 → 개인 계정으로 전환')
+      $.ui.toast('bhop: Ajou 크레딧이 소진되어 개인 계정으로 전환합니다.')
     } else if (status === 401 || status === 403) {
       await update($, route, () => ({ kind: 'key-error', status }) as Route)
       await logSwitch($, `Ajou 키 거절(${status}) → 개인`)
-      $.ui.toast(`bhop: Ajou 키 거절(${status}) → 개인 계정으로 전환`)
+      $.ui.toast(`bhop: Ajou 키가 거절되어(${status}) 개인 계정으로 전환합니다.`)
     }
     return next(e)
   }).catch(($, e, next) => next(e))
