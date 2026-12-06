@@ -1,0 +1,136 @@
+// The footer item under the prompt and the pane, against the engine's own test kit:
+//   claude plugin test mod      (Claude Code 2.1.334+)
+import { expect, test } from 'claude-code/testing'
+
+const FOOTER = { plugin: 'bazehop', component: 'SessionMode', props: { modes: [] } } as const
+const PANE = {
+  plugin: 'bazehop',
+  component: 'Pane',
+  requestId: 'bazehop',
+  props: { title: 'bazehop', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
+} as const
+
+const SURFACES = ['terminal', 'desktop'] as const
+
+/** Stands for the engine: a key in the env, an empty disk, a gateway with credit. */
+function engine(on: any, opts: { key?: string; history?: unknown[] } = {}) {
+  const env: Record<string, string | undefined> = { BAZE_API_KEY: opts.key, BAZE_API_BASE: 'http://gw.test', HOME: '/home/u' }
+  const seen = { opened: 0 }
+  on('env.get', (_: unknown, e: { name: string }) => ({ value: env[e.name] }))
+  on('fs.read', () => ({ value: '' }))
+  on('session.root', () => ({ value: '/proj' }))
+  on('http.fetch', () => ({ value: { ok: true, status: 200, headers: {}, text: '{"total":{"remaining":7000}}' } }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.open', () => {
+    seen.opened++
+    return { value: { isPlaced: true } }
+  })
+  on('clock.now', () => ({ value: Date.UTC(2026, 11, 4, 6, 0) }))
+  on('clock.every', () => ({ value: { cancel() {} } }))
+  on('session.messages', () => ({ value: opts.history ?? [] }))
+  // the engine's own footer labels, drawn after the bhop item
+  on('ui.render', ($: any, e: any) => {
+    const { Text } = $.ui.resolve(e)
+    return <Text>engine</Text>
+  })
+  return seen
+}
+
+const footerLine = async ($: any) => {
+  const ui = await $.ui.mount({ ...FOOTER, surface: 'desktop' })
+  const line = (await ui.find({ type: 'Text', text: /bhop/ }))?.text
+  await ui.unmount()
+  return line
+}
+
+test('the footer item says where requests go and opens the pane', async ($, on) => {
+  const seen = engine(on, { key: 'K' })
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...FOOTER, surface })
+    expect((await ui.find({ type: 'Text', text: /bhop/ }))?.text).toContain('OFF · 개인 계정')
+    await ui.press({ key: 'bhop' })
+    await ui.unmount()
+  }
+  expect(seen.opened).toBe(2)
+})
+
+test('the pane ON button routes to Ajou and shows the balance; OFF turns it back', async ($, on) => {
+  engine(on, { key: 'K' })
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'power' })
+  expect((await pane.find({ type: 'Text', text: /7,000/ }))?.text).toContain('7,000 / 8,000')
+  expect(await footerLine($)).toContain('ON · Ajou · 7,000')
+
+  await pane.press({ key: 'power' })
+  expect(await footerLine($)).toContain('OFF · 개인 계정')
+  expect(await pane.find({ type: 'Text', text: /ON → Ajou/ })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: /OFF → 개인/ })).toBeDefined()
+  await pane.unmount()
+})
+
+test('without a key the ON button leaves bhop off', async ($, on) => {
+  engine(on)
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'power' })
+  expect(await footerLine($)).toContain('OFF')
+  await pane.unmount()
+})
+
+const ENV_READ = [
+  { role: 'assistant', content: [{ type: 'tool_use', id: 't', name: 'Read', input: { file_path: '/proj/.env' } }] },
+  { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: 'TOKEN=x' }] },
+]
+
+test('ON with a blocked path in the conversation asks in the pane; no stays off', async ($, on) => {
+  engine(on, { key: 'K', history: ENV_READ })
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ key: 'yes' })).toBeUndefined()
+  await pane.press({ key: 'power' })
+  expect((await pane.find({ type: 'Text', text: /차단 경로/ }))?.text).toContain('.env')
+  expect(await footerLine($)).toContain('OFF')
+
+  await pane.press({ key: 'no' })
+  expect(await pane.find({ key: 'yes' })).toBeUndefined()
+  expect(await footerLine($)).toContain('OFF')
+  await pane.unmount()
+})
+
+test('the pane question: yes turns it on', async ($, on) => {
+  engine(on, { key: 'K', history: ENV_READ })
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'power' })
+  await pane.press({ key: 'yes' })
+  expect(await footerLine($)).toContain('ON · Ajou')
+  expect(await pane.find({ key: 'yes' })).toBeUndefined()
+  await pane.unmount()
+})
+
+test('/bhop on with a blocked path opens the pane and stays off; on force turns it on', async ($, on) => {
+  const seen = engine(on, { key: 'K', history: ENV_READ })
+  const asked = await $.command.run({ command: 'bhop', args: 'on' })
+  expect(asked.text).toContain('아직 켜지 않았습니다')
+  expect(seen.opened).toBe(1)
+  expect(await footerLine($)).toContain('OFF')
+
+  const forced = await $.command.run({ command: 'bhop', args: 'on force' })
+  expect(forced.text).toContain('bhop ON')
+  expect(await footerLine($)).toContain('ON · Ajou')
+})
+
+test('while on, a tool call on a blocked path is refused; others pass', async ($, on) => {
+  engine(on, { key: 'K' })
+  on('tool.call', () => ({ result: { text: 'ran' } }))
+  await $.command.run({ command: 'bhop', args: 'on' })
+  const denied: any = await $.tool.call({ tool: 'Read', file_path: '/proj/.env' })
+  expect(String(denied.deny ?? denied.text)).toContain('차단 경로(.env)')
+  const ran: any = await $.tool.call({ tool: 'Read', file_path: '/proj/README.md' })
+  expect(ran.deny).toBeUndefined()
+})
+
+test('while off, blocked paths are not refused', async ($, on) => {
+  engine(on, { key: 'K' })
+  on('tool.call', () => ({ result: { text: 'ran' } }))
+  const ran: any = await $.tool.call({ tool: 'Read', file_path: '/proj/.env' })
+  expect(ran.deny).toBeUndefined()
+})

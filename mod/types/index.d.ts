@@ -18,9 +18,10 @@ declare module 'claude-code' {
       route: Route
       balance: number | null
       connectorTools: string[]
-      isExpanded: boolean
       switches: Switch[]
       rules: RulesInfo | null
+      /** Blocked paths an ON press found, awaiting the pane's answer. */
+      confirm: string[] | null
     }
   }
 }
