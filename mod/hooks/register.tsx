@@ -22,9 +22,10 @@ const isOn = atom({ plugin: 'bazehop', key: 'isOn' } as const, false)
 const route = atom({ plugin: 'bazehop', key: 'route' } as const, { kind: 'ajou' } as Route)
 const balance = atom({ plugin: 'bazehop', key: 'balance' } as const, null as number | null)
 const connectorTools = atom({ plugin: 'bazehop', key: 'connectorTools' } as const, [] as string[])
-const isExpanded = atom({ plugin: 'bazehop', key: 'isExpanded' } as const, false)
 const switches = atom({ plugin: 'bazehop', key: 'switches' } as const, [] as Switch[])
 const rules = atom({ plugin: 'bazehop', key: 'rules' } as const, null as RulesInfo | null)
+/** Blocked paths an ON press found in the conversation, awaiting the pane's answer. */
+const confirm = atom({ plugin: 'bazehop', key: 'confirm' } as const, null as string[] | null)
 
 type Cred = { key: string; host: string }
 type $ = EngineInterface
@@ -73,7 +74,7 @@ async function rulePaths($: $): Promise<RulePaths> {
   return { common: dir && `${dir}/baze.md`, project: `${await $.session.root()}/baze.md` }
 }
 
-/** Which baze.md files are in use, kept for the band, the pane and /bhop status. */
+/** Which baze.md files are in use, kept for the pane and /bhop status. */
 async function refreshRules($: $): Promise<RulesInfo> {
   const p = await rulePaths($)
   const info: RulesInfo = {
@@ -160,22 +161,19 @@ function startPoll($: $) {
   poll = $.clock.every(POLL_MS, () => refreshBalance($))
 }
 
-/** Turns bhop on; the message to show, or why it stayed off. */
+/**
+ * Turns bhop on; the message to show, or why it stayed off. When the
+ * conversation already holds a blocked path it stays off and leaves the
+ * question in `confirm` for the pane, unless `force`.
+ */
 async function turnOn($: $, force = false): Promise<string> {
   if (!(await loadCred($))) return `bhop: Ajou 키가 없습니다. 먼저 ${LOGIN}을 실행해 주십시오.`
   const hits = force ? [] : await blockedSoFar($)
   if (hits.length) {
-    const yes = '그래도 켜기'
-    let answer: string | undefined
-    try {
-      answer = await $.ui.ask(`이 대화에 차단 경로(${hits.join(', ')})의 내용이 있습니다. 켜면 지금까지의 대화 전체가 Ajou 게이트웨이로 전송됩니다. 켜시겠습니까?`, ['켜지 않기', yes])
-    } catch {
-      // dismissed, or no one to ask (-p): stay off
-    }
-    if (answer !== yes) {
-      return `bhop: 켜지 않았습니다. 이 대화에 차단 경로(${hits.join(', ')})의 내용이 있습니다. 새 세션에서 켜거나, 그래도 켜려면 /bhop on force를 입력해 주십시오.`
-    }
+    await update($, confirm, () => hits)
+    return `bhop: 아직 켜지 않았습니다. 이 대화에 차단 경로(${hits.join(', ')})의 내용이 있어, 켜면 그 내용도 Ajou로 전송됩니다. bhop 패널에서 확인하거나 /bhop on force를 입력해 주십시오.`
   }
+  await update($, confirm, () => null)
   await update($, isOn, () => true)
   await update($, route, () => ({ kind: 'ajou' }) as Route)
   await logSwitch($, 'ON → Ajou')
@@ -185,6 +183,7 @@ async function turnOn($: $, force = false): Promise<string> {
 }
 
 async function turnOff($: $): Promise<string> {
+  await update($, confirm, () => null)
   await update($, isOn, () => false)
   await logSwitch($, 'OFF → 개인')
   poll?.cancel()
@@ -200,6 +199,19 @@ async function togglePower($: $) {
     return
   }
   const said = await turnOn($)
+  if (await read($, isOn)) $.ui.toast('bhop ON → Ajou')
+  else if (await read($, confirm)) await openPane($)
+  else $.ui.toast(said)
+}
+
+/** The pane's answer to the blocked-path question. */
+async function answerConfirm($: $, yes: boolean) {
+  if (!yes) {
+    await update($, confirm, () => null)
+    $.ui.toast('bhop: 켜지 않았습니다.')
+    return
+  }
+  const said = await turnOn($, true)
   $.ui.toast((await read($, isOn)) ? 'bhop ON → Ajou' : said)
 }
 
@@ -215,7 +227,7 @@ export const register: Register = on => {
       description: 'bazehop: Ajou 크레딧을 먼저 사용합니다 (on | off | status | panel)',
       argumentHint: 'on | off | status | panel',
     })
-    $.ui.status(undefined) // the band replaced the status line
+    $.ui.status(undefined) // the footer item replaced the status line
     const started = await next(e)
     void refreshRules($)
     if (await read($, isOn)) {
@@ -227,7 +239,11 @@ export const register: Register = on => {
 
   on('command.run', { command: 'bhop' }, async ($, e) => {
     const arg = e.args.trim().toLowerCase()
-    if (arg === 'on' || arg === 'on force') return { text: await turnOn($, arg === 'on force') }
+    if (arg === 'on' || arg === 'on force') {
+      const text = await turnOn($, arg === 'on force')
+      if (await read($, confirm)) await openPane($)
+      return { text }
+    }
     if (arg === 'off') return { text: await turnOff($) }
     if (arg === 'panel') {
       await openPane($)
@@ -243,45 +259,22 @@ export const register: Register = on => {
     return { text: '사용법: /bhop on | off | status | panel' }
   })
 
-  // The row above the prompt: one line, and a card when opened (DESIGN.md §6).
-  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    if (e.props.hasSurvey) return next(e)
+  // One item in the footer under the prompt, beside the engine's own labels;
+  // a press opens the pane, where everything else lives (DESIGN.md §6).
+  on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
     const { Box, Button, Text } = $.ui.resolve(e)
     const on_ = await read($, isOn)
     const r = await read($, route)
     const b = await read($, balance)
-    const open = await read($, isExpanded)
     const dot = !on_ ? '○' : r.kind === 'ajou' ? '●' : '◐'
-    const left = b === null ? '' : ` · 잔액 ${fmt(b)}`
-    const info = await read($, rules)
-    // Folded: the whole line is one button, nothing beside it to misalign.
-    // Open: plain text lines, then one row of buttons of the same kind.
-    if (!open) {
-      return (
-        <Button key="expand" onPress={() => update($, isExpanded, () => true)}>
-          <Text>bhop {dot} {whereText(on_, r)}{on_ ? left : ''} ▾</Text>
-        </Button>
-      )
-    }
+    const left = on_ && b !== null ? ` · ${fmt(b)}` : ''
     return (
-      <Box flexDirection="column">
-        <Text bold>bhop {dot} {whereText(on_, r)}</Text>
-        <Text dimColor>모드: {MODE}</Text>
-        <Text dimColor>Ajou 잔액: {b === null ? '조회 전' : `${fmt(b)} / 8,000`} (웹 채팅도 같은 잔액을 사용합니다)</Text>
-        <Text dimColor>baze.md: {rulesText(info)}</Text>
-        {/* A desktop button stands taller than a text row: leave it a row of
-            its own above, or it covers the line before (as in the pane). */}
-        <Box marginTop={1}>
-          <Button
-            key="power"
-            label={on_ ? 'OFF로' : 'ON으로'}
-            onPress={() => togglePower($)}
-          />
-          <Text> </Text>
-          <Button key="pane" label="자세히" onPress={() => openPane($)} />
-          <Text> </Text>
-          <Button key="collapse" label="접기" onPress={() => update($, isExpanded, () => false)} />
-        </Box>
+      <Box flexDirection="row">
+        <Button key="bhop" plain onPress={() => openPane($)}>
+          <Text>bhop {dot} {whereText(on_, r)}{left}</Text>
+        </Button>
+        <Text> </Text>
+        {await next(e)}
       </Box>
     )
   })
@@ -293,9 +286,22 @@ export const register: Register = on => {
     const b = await read($, balance)
     const info = await read($, rules)
     const log = await read($, switches)
+    const ask = await read($, confirm)
     const time = (at: number) => new Date(at).toTimeString().slice(0, 5)
     return (
       <Box flexDirection="column">
+        {ask && (
+          <Box flexDirection="column" marginBottom={1}>
+            <Text bold>⚠ 켜기 전에 확인해 주십시오</Text>
+            <Text>이 대화에 차단 경로({ask.join(', ')})의 내용이 있습니다.</Text>
+            <Text>켜면 지금까지의 대화 전체가 Ajou 게이트웨이로 전송됩니다.</Text>
+            <Box marginTop={1}>
+              <Button key="no" variant="primary" label="켜지 않기" onPress={() => answerConfirm($, false)} />
+              <Text> </Text>
+              <Button key="yes" label="그래도 켜기" onPress={() => answerConfirm($, true)} />
+            </Box>
+          </Box>
+        )}
         <Text bold>{whereText(on_, r)}</Text>
         <Text dimColor>모드: {MODE}</Text>
         <Text> </Text>
@@ -312,8 +318,7 @@ export const register: Register = on => {
         {log.slice(-10).reverse().map(s => (
           <Text key={`${s.at}-${s.text}`}>{time(s.at)}  {s.text}</Text>
         ))}
-        <Text> </Text>
-        <Box>
+        <Box marginTop={1}>
           <Button key="power" label={on_ ? 'OFF로' : 'ON으로'} onPress={() => togglePower($)} />
           <Text> </Text>
           <Button key="refresh" label="새로고침" onPress={() => Promise.all([refreshBalance($), refreshRules($)])} />

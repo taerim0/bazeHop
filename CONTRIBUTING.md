@@ -48,7 +48,7 @@ ci/node-version
 |---|---|
 | 코드, 식별자, 코드 주석 | 영어 |
 | DESIGN, README, PR 본문 | 한국어 |
-| 사용자에게 보이는 메시지 (`/bhop`, 토스트, 띠, 패널) | 한국어, 합쇼체 (~입니다, ~합니다) |
+| 사용자에게 보이는 메시지 (`/bhop`, 토스트, 아래 줄, 패널) | 한국어, 합쇼체 (~입니다, ~합니다) |
 
 ## PR 본문
 
@@ -60,7 +60,7 @@ CI가 PR마다 돌린다. 로컬에서 먼저 돌리려면:
 
 ```sh
 node --test mod/test/gateway.unit.mjs mod/test/guard.unit.mjs     # 단위
-claude plugin test mod                                             # UI (띠, 패널, ON 확인)
+claude plugin test mod                                             # UI (아래 줄, 패널, ON 확인)
 CLAUDE_BIN=<Claude Code 2.1.334 이상> node mod/test/e2e.mjs         # 가짜 서버 e2e
 claude plugin validate mod                                         # 모드 검증
 ```
