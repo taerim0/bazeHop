@@ -61,8 +61,8 @@ test('the pane ON button routes to Ajou and shows the balance; OFF turns it back
   await pane.press({ key: 'power' })
   expect((await pane.find({ type: 'Text', text: /7,000/ }))?.text).toBe('7,000')
   expect(await pane.find({ type: 'Text', text: /8,000 중 87% 남음/ })).toBeDefined()
-  expect(await pane.find({ type: 'Text', text: /28일 뒤 초기화/ })).toBeDefined()
-  expect(await pane.find({ type: 'Text', text: /하루 250씩/ })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: /^28일 뒤$/ })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: /^250$/ })).toBeDefined()
   expect(await footerLine($)).toContain('BHOP 87%')
 
   await pane.press({ key: 'power' })
@@ -169,8 +169,10 @@ test('the pane is one column beside the chat and two under it', async ($, on) =>
       const props = { ...PANE.props, bodyColumns, scroll: { offset: 0, bodyRows } }
       const pane = await $.ui.mount({ ...PANE, props, surface })
       expect((await pane.find({ key: 'body' }))?.props?.flexDirection).toBe(direction)
-      // the balance bar stands up in the tall pane, lies down in the wide one
-      expect(await pane.find({ key: 'gauge' }) !== undefined).toBe(direction === 'column')
+      // tall: a ring, or on a terminal a bar standing up; wide: a bar lying down
+      const tall = direction === 'column'
+      expect(await pane.find({ key: 'ring' }) !== undefined).toBe(tall && surface === 'desktop')
+      expect(await pane.find({ key: 'gauge' }) !== undefined).toBe(tall && surface === 'terminal')
       expect(await pane.find({ key: 'bar' }) !== undefined).toBe(direction === 'row')
       // the tall pane keeps its buttons together below the figures
       expect(await pane.find({ key: 'actions' }) !== undefined).toBe(direction === 'column')

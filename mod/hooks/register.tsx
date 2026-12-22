@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import { bazeRules, gatewayBody, gatewayHeaders, scrub } from './gateway'
 import { blockedInHistory, blockedTool, parseRules, type Rule } from './guard'
-import { daysToReset, isWide, MONTHLY, percentLeft, perDay } from './view'
+import { daysToReset, isWide, MONTHLY, percentLeft, perDay, RING, ringSvg } from './view'
 import type { Route, RulesInfo, Switch } from '../types'
 
 // bazehop: send the engine's model requests to the Ajou BAZE gateway while
@@ -300,6 +300,8 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Button, Text } = $.ui.resolve(e)
+    // Every surface but the terminal draws Svg.
+    const Svg = e.surface === 'terminal' ? undefined : $.ui.resolve(e).Svg
     const on_ = await read($, isOn)
     const r = await read($, route)
     const b = await read($, balance)
@@ -322,18 +324,26 @@ export const register: Register = on => {
         <Text dimColor>{b === null ? '잔액을 조회하지 못했습니다' : `${fmt(MONTHLY)} 중 ${pct}% 남음`}</Text>
       </Box>
     )
-    const power = <Button key="power" label={on_ ? '끄기' : '켜기'} onPress={() => togglePower($)} />
+    const resetIn = days === 1 ? '내일' : `${days}일 뒤`
+    const power = <Button key="power" variant={!wide && !on_ ? 'primary' : 'secondary'} label={on_ ? '끄기' : '켜기'} onPress={() => togglePower($)} />
     const refresh = <Button key="refresh" plain dimColor label="새로고침" onPress={() => Promise.all([refreshBalance($), refreshRules($)])} />
     const reset = (
       <Box flexDirection="column">
         <Box flexDirection="row" justifyContent="space-between" alignItems="center">
-          <Text dimColor>{days === 1 ? '내일' : `${days}일 뒤`} 초기화</Text>
+          <Text dimColor>{resetIn} 초기화</Text>
           {wide && refresh}
         </Box>
         {b !== null && b > 0 && <Text dimColor>하루 {fmt(perDay(b, now))}씩 쓰면 소진</Text>}
       </Box>
     )
-    // The tall pane stands the bar up, filled from the bottom, the figures beside it.
+    const card = (name: string, value: string) => (
+      <Box key={name} flexDirection="column" flexGrow={1} width="50%" paddingX={1} paddingY={0.5} borderStyle="round" borderColor="promptBorder">
+        <Text size="caption" dimColor>{name}</Text>
+        <Text weight="semibold" tabular>{value}</Text>
+      </Box>
+    )
+    // The tall pane shows a ring with the balance inside and a card for each
+    // other figure. A terminal draws no Svg: a bar standing up, the figures beside.
     const gaugeRows = Math.max(6, Math.min(12, Math.floor(e.props.scroll.bodyRows / 3)))
     const filledRows = e.surface === 'terminal' ? Math.max(1, Math.round((gaugeRows * pct) / 100)) : (gaugeRows * pct) / 100
     const usage = wide ? (
@@ -343,6 +353,20 @@ export const register: Register = on => {
           {pct > 0 && <Box width={`${pct}%`} height={barRows} backgroundColor={fill} />}
         </Box>
         {reset}
+      </Box>
+    ) : Svg ? (
+      <Box flexDirection="column" rowGap={1}>
+        <Box key="ring" alignSelf="center">
+          <Svg source={ringSvg(pct, pct < 10)} width={RING} height={RING} alt={b === null ? '잔액 조회 실패' : `잔액 ${pct}% 남음`} />
+          <Box position="absolute" top={0} left={0} right={0} bottom={0} flexDirection="column" alignItems="center" justifyContent="center">
+            <Text size="title" weight="semibold" tabular>{b === null ? '–' : fmt(b)}</Text>
+            <Text size="caption" dimColor>{b === null ? '조회하지 못함' : `${fmt(MONTHLY)} 중 ${pct}% 남음`}</Text>
+          </Box>
+        </Box>
+        <Box key="cards" flexDirection="row" columnGap={1}>
+          {card('초기화', resetIn)}
+          {card('하루 권장', b === null ? '–' : fmt(perDay(b, now)))}
+        </Box>
       </Box>
     ) : (
       <Box flexDirection="row" columnGap={2}>
@@ -357,11 +381,11 @@ export const register: Register = on => {
     )
     const details = (
       <Box flexDirection="column">
-        <Text dimColor>모드</Text>
+        <Text size="caption" dimColor>모드</Text>
         <Text>{MODE}</Text>
         {info && !info.hasCommon && !info.hasProject && (
           <Box marginTop={1}>
-            <Text color="warning">baze.md가 없어 Ajou 요청이 규칙 없이 전송됩니다.</Text>
+            <Text size="caption" color="warning">baze.md가 없어 Ajou 요청이 규칙 없이 전송됩니다.</Text>
           </Box>
         )}
         {/* Above the log, which grows on each press: the buttons stay put. */}
@@ -373,11 +397,11 @@ export const register: Register = on => {
         )}
         {log.length > 0 && (
           <Box flexDirection="column" marginTop={1}>
-            <Text dimColor>최근 전환</Text>
+            <Text size="caption" dimColor>최근 전환</Text>
             {log.slice(-3).reverse().map(s => (
               <Box key={`${s.at}-${s.text}`} flexDirection="row" columnGap={1}>
-                <Text dimColor tabular>{time(s.at)}</Text>
-                <Text>{s.text}</Text>
+                <Text size="caption" dimColor tabular>{time(s.at)}</Text>
+                <Text size="caption">{s.text}</Text>
               </Box>
             ))}
           </Box>
