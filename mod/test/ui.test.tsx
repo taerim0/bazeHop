@@ -39,7 +39,7 @@ function engine(on: any, opts: { key?: string; history?: unknown[] } = {}) {
 
 const footerLine = async ($: any) => {
   const ui = await $.ui.mount({ ...FOOTER, surface: 'desktop' })
-  const line = (await ui.find({ type: 'Text', text: /bhop/ }))?.text
+  const line = (await ui.find({ type: 'Text', text: /BHOP/ }))?.text
   await ui.unmount()
   return line
 }
@@ -48,7 +48,7 @@ test('the footer item says where requests go and opens the pane', async ($, on) 
   const seen = engine(on, { key: 'K' })
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...FOOTER, surface })
-    expect((await ui.find({ type: 'Text', text: /bhop/ }))?.text).toContain('bhop')
+    expect((await ui.find({ type: 'Text', text: /BHOP/ }))?.text).toContain('BHOP')
     await ui.press({ key: 'bhop' })
     await ui.unmount()
   }
@@ -61,8 +61,9 @@ test('the pane ON button routes to Ajou and shows the balance; OFF turns it back
   await pane.press({ key: 'power' })
   expect((await pane.find({ type: 'Text', text: /7,000/ }))?.text).toBe('7,000')
   expect(await pane.find({ type: 'Text', text: /8,000 중 87% 남음/ })).toBeDefined()
-  expect(await pane.find({ type: 'Text', text: /28일 뒤 초기화 · 하루 250씩/ })).toBeDefined()
-  expect(await footerLine($)).toContain('bhop 87%')
+  expect(await pane.find({ type: 'Text', text: /28일 뒤 초기화/ })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: /하루 250씩/ })).toBeDefined()
+  expect(await footerLine($)).toContain('BHOP 87%')
 
   await pane.press({ key: 'power' })
   expect(await footerLine($)).not.toContain('%')
@@ -155,4 +156,28 @@ test('opening the pane while off reads the balance', async ($, on) => {
   const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await pane.find({ type: 'Text', text: /^7,000$/ })).toBeDefined()
   await pane.unmount()
+})
+
+test('the pane is one column beside the chat and two under it', async ($, on) => {
+  engine(on, { key: 'K' })
+  const seats = [
+    { bodyColumns: 60, bodyRows: 40, direction: 'column' },
+    { bodyColumns: 140, bodyRows: 15, direction: 'row' },
+  ]
+  for (const surface of SURFACES) {
+    for (const { bodyColumns, bodyRows, direction } of seats) {
+      const props = { ...PANE.props, bodyColumns, scroll: { offset: 0, bodyRows } }
+      const pane = await $.ui.mount({ ...PANE, props, surface })
+      expect((await pane.find({ key: 'body' }))?.props?.flexDirection).toBe(direction)
+      // the balance bar stands up in the tall pane, lies down in the wide one
+      expect(await pane.find({ key: 'gauge' }) !== undefined).toBe(direction === 'column')
+      expect(await pane.find({ key: 'bar' }) !== undefined).toBe(direction === 'row')
+      // the tall pane keeps its buttons together below the figures
+      expect(await pane.find({ key: 'actions' }) !== undefined).toBe(direction === 'column')
+      expect(await pane.find({ key: 'power' })).toBeDefined()
+      expect(await pane.find({ key: 'refresh' })).toBeDefined()
+      expect(await pane.find({ type: 'Text', text: /Ajou 먼저/ })).toBeDefined()
+      await pane.unmount()
+    }
+  }
 })
