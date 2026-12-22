@@ -1,6 +1,7 @@
 // Unit checks of the gateway request rewrites. No engine, no network:
 //   node --test mod/test/gateway.unit.mjs     (Node 23.6+ strips the TS types)
 import assert from 'node:assert/strict'
+import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
 import { PRIVATE_LABEL, RULES_MAX, bazeRules, gatewayBody, gatewayHeaders, stripPrivate } from '../hooks/gateway.ts'
@@ -119,4 +120,15 @@ test('gatewayBody puts the rules last in system and keeps cache breakpoints', ()
 
   const without = JSON.parse(gatewayBody(JSON.stringify({ system: 'S' }), new Set()))
   assert.equal(without.system, 'S')
+})
+
+test('bhop\'s own source may be read through the gateway', () => {
+  const root = new URL('../', import.meta.url)
+  const files = readdirSync(root, { recursive: true, withFileTypes: true }).filter(f => f.isFile())
+  assert.ok(files.length > 5)
+  for (const f of files) {
+    const content = readFileSync(`${f.parentPath}/${f.name}`, 'utf8')
+    const raw = JSON.stringify({ messages: [{ role: 'user', content: [{ type: 'tool_result', content }] }] })
+    assert.ok(gatewayBody(raw, new Set()), f.name)
+  }
 })

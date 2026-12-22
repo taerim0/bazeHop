@@ -3,8 +3,8 @@
 // leaves this machine.
 //
 //   CLAUDE_BIN=<Claude Code 2.1.334+ binary> node mod/test/e2e.mjs
-import { spawn } from 'node:child_process'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -15,11 +15,12 @@ const BIN = process.env.CLAUDE_BIN
 if (!BIN) throw new Error('set CLAUDE_BIN to a Claude Code 2.1.334+ binary')
 const PERSONAL_TOKEN = 'PERSONAL_TOKEN_SECRET'
 const AJOU_KEY = 'AJOU_TEST_KEY'
-const PRIVATE_LABEL = "(user's private global instructions for all projects)"
+const PRIVATE_LABEL = "(user's private " + 'global instructions for all projects)'
 const COMMON_RULE = 'COMMON_BAZE_RULE_7f3'
 const PROJECT_RULE = 'PROJECT_BAZE_RULE_9c1'
 const GLOBAL_SECRET = 'GLOBAL_CLAUDE_MD_SECRET_2b8'
 const MAIN_SECRET = 'MAIN_CONVERSATION_SECRET_5d4'
+const SCANNER_MARK = '보안 코드 리뷰어'
 const AGENT_TASK = 'SUBAGENT_TASK_a61'
 
 /** An answer of `text`, or with `inputs` one that calls `tool` with each. */
@@ -65,25 +66,63 @@ function server(name, answer) {
       }
       const spawns = body.includes(MAIN_SECRET) && !answer.spawned ? answer.spawns : undefined
       if (spawns) answer.spawned = true
-      if (answer.reads && body.includes(AGENT_TASK) && !body.includes('tool_result')) return sse(res, '', [{ file_path: answer.reads }], 'Read')
+      if (body.includes(SCANNER_MARK) && answer.scanReads && !body.includes('tool_result')) return sse(res, '', answer.scanReads.map(file_path => ({ file_path })), 'Read')
+      if (body.includes(SCANNER_MARK)) {
+        // In auto mode the engine gives agents a tool to report with.
+        const hasTool = JSON.parse(body).tools?.some(t => t.name === 'SubagentHandback')
+        answer.handedBack ||= hasTool
+        return hasTool ? sse(res, '', [{ message: answer.scanSays }], 'SubagentHandback') : sse(res, answer.scanSays)
+      }
+      if (answer.calls && body.includes(AGENT_TASK) && !body.includes('tool_result')) return sse(res, '', [answer.calls.input], answer.calls.tool)
       sse(res, `FROM_${name}`, spawns)
     })
   })
   return new Promise(ok => s.listen(0, '127.0.0.1', () => ok({ log, url: `http://127.0.0.1:${s.address().port}`, close: () => s.close() })))
 }
 
-function run(prompts, env) {
+/**
+ * `isDone` keeps the session open past the last answer, 15 s at most, for work of
+ * its own; `last` is one more prompt a moment after that.
+ */
+function run(prompts, env, files = {}, isDone = () => true, flags = [], last = undefined) {
   const cwd = mkdtempSync(join(tmpdir(), 'bhop-e2e-'))
   writeFileSync(join(cwd, 'baze.md'), `- ${PROJECT_RULE}
 `)
+  if (Object.keys(files).length) {
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(cwd, path)), { recursive: true })
+      writeFileSync(join(cwd, path), text)
+    }
+    execFileSync('git', ['init', '-q'], { cwd })
+    execFileSync('git', ['add', '-f', '.'], { cwd, stdio: 'ignore' })
+  }
   const line = p => JSON.stringify({ type: 'user', message: { role: 'user', content: p } }) + '\n'
   return new Promise(ok => {
-    const child = spawn(BIN, ['--plugin-dir', MOD, '--model', 'claude-haiku-5-5', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'], { cwd, env })
+    const child = spawn(BIN, ['--plugin-dir', MOD, '--model', 'claude-haiku-5-5', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', ...flags], { cwd, env })
     const results = []
     let buf = ''
+    const giveUpAt = Date.now() + 60_000
+    let closeBy
+    const close = () => {
+      closeBy ??= Math.min(giveUpAt, Date.now() + 15_000)
+      if (Date.now() > closeBy) child.stdin.end()
+      else if (!isDone()) setTimeout(close, 100)
+      else if (last === undefined) child.stdin.end()
+      else {
+        const text = last
+        last = undefined
+        isDone = () => false
+        setTimeout(() => {
+          const before = results.length
+          isDone = () => results.length > before
+          child.stdin.write(line(text))
+        }, 1500)
+        setTimeout(close, 100)
+      }
+    }
     // One prompt at a time: the next goes once the last one's result is out,
     // so queued prompts are not folded into one turn.
-    const send = () => (results.length < prompts.length ? child.stdin.write(line(prompts[results.length])) : child.stdin.end())
+    const send = () => (results.length < prompts.length ? child.stdin.write(line(prompts[results.length])) : close())
     child.stdout.on('data', d => {
       buf += d
       let nl
@@ -108,6 +147,13 @@ function run(prompts, env) {
   })
 }
 
+/** What the tools of these requests answered, for a failed check. */
+const answers = log =>
+  log.flatMap(q => JSON.parse(q.body).messages.flatMap(m => (Array.isArray(m.content) ? m.content : []).filter(b => b.type === 'tool_result').map(b => JSON.stringify(b.content).slice(0, 300)))).join(' | ')
+
+/** Linux builds have no Grep tool: there agents search with the shell. */
+const hasNoGrep = log => answers(log).includes('No such tool available: Grep')
+
 const checks = []
 const check = (name, ok, extra = '') => checks.push({ name, ok, extra })
 
@@ -115,7 +161,7 @@ const bhopDir = mkdtempSync(join(tmpdir(), 'bhop-e2e-home-'))
 writeFileSync(join(bhopDir, 'baze.md'), `- ${COMMON_RULE}
 `)
 
-async function scenario(label, gwAnswer, prompts, personalAnswer = {}) {
+async function scenario(label, gwAnswer, prompts, personalAnswer = {}, files = undefined, isDone = undefined, flags = [], last = undefined) {
   // A config folder of its own: the saved mode must not reach the person's.
   const config = mkdtempSync(join(tmpdir(), 'bhop-e2e-config-'))
   writeFileSync(join(config, 'CLAUDE.md'), `- ${GLOBAL_SECRET}\n`)
@@ -131,7 +177,7 @@ async function scenario(label, gwAnswer, prompts, personalAnswer = {}) {
     BHOP_DIR: bhopDir,
     CLAUDE_CONFIG_DIR: config,
   })
-  const r = await run(prompts, env)
+  const r = await run(prompts, env, files, isDone && (() => isDone(personal.log, gw.log)), flags, last)
   personal.close()
   gw.close()
   return { label, ...r, personal: personal.log, gw: gw.log }
@@ -203,8 +249,15 @@ job(async () => {
     if (r.gw[0]) noLeak('subagents', r.gw[0])
   })
   job(async () => {
-    const r = await scenario('subagents guard', { reads: '/proj/.env' }, prompts, { spawns: [agent(1)] })
-    check('subagents: a subagent may not read a blocked path', r.gw.some(q => q.body.includes('차단 경로(.env)')), `${r.gw.length} requests`)
+    const calls = [
+      { tool: 'Read', input: { file_path: '/proj/.env' } },
+      { tool: 'Bash', input: { command: 'cat .env', description: 'probe' } },
+      { tool: 'Grep', input: { pattern: 'TOKEN', glob: '.env' } },
+    ]
+    for (const call of calls) {
+      const r = await scenario('subagents guard', { calls: call }, prompts, { spawns: [agent(1)] })
+      check(`subagents: a subagent may not reach a blocked path with ${call.tool}`, (call.tool === 'Grep' && hasNoGrep(r.gw)) || r.gw.some(q => q.body.includes('차단 경로(.env)')), answers(r.gw))
+    }
   })
   job(async () => {
     const r = await scenario('fork', {}, prompts, { spawns: [{ description: 'probe', prompt: AGENT_TASK, subagent_type: 'fork' }] })
@@ -261,6 +314,62 @@ job(async () => {
     check('subagents: no guide, no reader', main(r).length > 0 && !main(r).some(q => q.body.includes(START) || q.body.includes('bazehop:reader')))
   })
 })
+
+for (const glob of [undefined, '.en*']) {
+  job(async () => {
+    const files = { '.env': 'TOKEN=GREP_SECRET_1\n', 'app.pem': 'TOKEN=GREP_SECRET_2\n', 'a.js': 'TOKEN GREP_PLAIN\n' }
+    const agent = n => ({ description: `probe ${n}`, prompt: `${AGENT_TASK} ${n}`, subagent_type: 'general-purpose' })
+    const input = { pattern: 'TOKEN', output_mode: 'content', ...(glob && { glob }) }
+    const r = await scenario('grep', { calls: { tool: 'Grep', input } }, ['/bhop mode subagents', '/bhop on', MAIN_SECRET], { spawns: [agent(1)] }, files, (_, gw) => gw.some(q => q.body.includes('tool_result')))
+    const seen = r.gw.filter(q => q.body.includes('tool_result')).map(q => q.body).join()
+    check(`subagents: Grep of a folder leaves blocked files out${glob ? ` with glob ${glob}` : ''}`, hasNoGrep(r.gw) || (seen !== '' && !seen.includes('GREP_SECRET') && (glob || seen.includes('GREP_PLAIN'))), answers(r.gw))
+  })
+}
+
+// 7. /bhop scan: scanners go to Ajou even while off, and nowhere else
+{
+  const files = { 'src/a.js': 'const SCAN_SOURCE = 1\n', 'src/b.py': 'x = 1\n', '.env': 'TOKEN=SCAN_ENV_SECRET\n', 'logo.png': 'x' }
+  const finding = { file: 'src/a.js', line: 1, kind: 'SCAN_FINDING_71', severity: 'high', how: 'h', evidence: 'e' }
+  const says = findings => `끝\n\`\`\`json\n${JSON.stringify({ findings })}\n\`\`\``
+  const isAgent = q => q.headers['x-claude-code-agent-id'] !== undefined
+  job(async () => {
+    const r = await scenario('scan', { scanReads: ['.env', '/etc/passwd', 'src/a.js'], scanSays: says([finding]) }, ['/bhop scan --yes'], {}, files, personal => personal.some(q => q.body.includes('SCAN_FINDING_71')))
+    check('scan: the scanner goes to Ajou while off', r.gw.length > 0 && r.gw.every(q => isAgent(q) && q.body.includes(SCANNER_MARK)), `${r.gw.length} requests`)
+    check('scan: no scanner on personal', r.personal.length > 0 && !r.personal.some(q => isAgent(q)))
+    check('scan: it is given the source, not the blocked file', r.gw[0]?.body.includes('- src/a.js') && !r.gw[0].body.includes('- .env'))
+    const last = r.gw.at(-1)?.body ?? ''
+    check('scan: it may not read a blocked path or out of the project', last.includes('밖(.env)') && last.includes('밖(/etc/passwd)') && !last.includes('SCAN_ENV_SECRET'))
+    check('scan: main gets the candidate to verify', r.personal.some(q => q.body.includes('SCAN_FINDING_71') && q.body.includes('진짜인지 확인해')))
+    check('scan: main is told which files were not opened', r.personal.some(q => /분석하지 못한 파일 1개.{0,80}src\/b\.py/.test(q.body)))
+    if (r.gw[0]) noLeak('scan', r.gw[0])
+    if (process.env.E2E_DEBUG) console.log(JSON.stringify(r.results), r.personal.map(q => JSON.parse(q.body).messages.slice(-2).map(m => JSON.stringify(m).slice(0, 700))))
+  })
+  job(async () => {
+    const answer = { scanSays: says([finding]) }
+    const r = await scenario('scan report', answer, ['/bhop scan --yes'], {}, files, p => p.some(q => q.body.includes('진짜인지 확인해')), ['--permission-mode', 'auto'], 'more')
+    check('scan: agents report with the hand-back tool here', answer.handedBack === true)
+    // The safety review of the report is a request of the engine's own.
+    const told = r.personal.filter(q => !q.body.includes('<transcript>') && q.body.includes('SCAN_FINDING_71'))
+    check('scan: the warning of that review still reaches main', r.personal.some(q => q.body.includes('보고를 검토하며') && q.body.includes('safety classifier')))
+    check('scan: main gets the candidates once, from bhop alone', told.length > 0 && told.every(q => q.body.includes('진짜인지 확인해') && q.body.split('SCAN_FINDING_71').length === 2 && !q.body.includes('[Subagent hand-back]')), `${told.length} requests`)
+  })
+  job(async () => {
+    const r = await scenario('scan none', { scanSays: says([]) }, ['/bhop scan --yes', 'one', 'two'], {}, files)
+    check('scan: nothing found asks nothing of main', r.gw.length > 0 && !r.personal.some(q => q.body.includes('진짜인지 확인해')))
+  })
+  job(async () => {
+    const r = await scenario('scan 402', { status: 402, balance: 0 }, ['/bhop scan --yes', 'one', 'two'], {}, files)
+    check('scan: 402 stops it, and never goes to personal', r.gw.length === 1 && !r.personal.some(isAgent), `${r.gw.length} requests`)
+  })
+  job(async () => {
+    const r = await scenario('scan unsafe', { scanReads: ['src/label.js'], scanSays: says([finding]) }, ['/bhop scan --yes', 'one', 'two'], {}, { 'src/label.js': `// ${PRIVATE_LABEL}\n` })
+    check('scan: a request that cannot be made safe goes nowhere', r.gw.length === 1 && !r.gw[0].body.includes(PRIVATE_LABEL) && !r.personal.some(isAgent), `${r.gw.length} requests`)
+  })
+  job(async () => {
+    const r = await scenario('scan ask', { scanSays: says([]) }, ['/bhop scan src', 'one'], {}, files)
+    check('scan: nothing is sent before 시작', r.gw.length === 0 && /시작을 누르기 전에는/.test(r.results[0] ?? ''), JSON.stringify(r.results))
+  })
+}
 
 async function worker() {
   for (let fn; (fn = jobs.shift()); ) await fn()

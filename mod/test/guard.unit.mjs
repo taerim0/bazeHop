@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { blockedBy, blockedInHistory, blockedTool, parseRules } from '../hooks/guard.ts'
+import { blockedBy, blockedInHistory, blockedTool, parseRules, grepGlob } from '../hooks/guard.ts'
 
 const HOME = 'C:\\Users\\me'
 const rules = parseRules('# my notes\n~/notes/private\nD:/work/secret\n\nsecrets.*\n', HOME)
@@ -44,4 +44,24 @@ test('history: tool calls on blocked paths and blocked folders spelled out', () 
   ]
   assert.deepEqual(blockedInHistory(messages, rules).sort(), ['.env', '~/notes/private'])
   assert.deepEqual(blockedInHistory([{ role: 'user', content: 'a .env file is fine to talk about' }], rules), [])
+})
+
+test('a writing tool is judged by its path too', () => {
+  const rules = parseRules(undefined, '/home/u')
+  for (const tool of ['Write', 'Edit']) assert.equal(blockedTool(tool, { file_path: '/proj/.env' }, rules), '.env')
+  assert.equal(blockedTool('NotebookEdit', { notebook_path: '/home/u/.ssh/a.ipynb' }, rules), '~/.ssh')
+  assert.equal(blockedTool('Write', { file_path: '/proj/a.ts' }, rules), undefined)
+})
+
+test('Grep may not name a blocked file, and a folder search leaves them out', () => {
+  const rules = parseRules('/proj/secret notes', '/home/u')
+  assert.equal(blockedTool('Grep', { pattern: 'K', glob: '*.ts .env' }, rules), '.env')
+  assert.equal(blockedTool('Grep', { pattern: 'K', glob: '**/*.ts,!.env' }, rules), undefined)
+  const all = grepGlob({ pattern: 'K' }, rules, '/proj').split(' ')
+  assert.ok(all.includes('!.[eE][nN][vV]') && all.includes('!*.[pP][eE][mM]'))
+  assert.ok(all.includes('!**/[sS][eE][cC][rR][eE][tT]?[nN][oO][tT][eE][sS]'))
+  assert.ok(!all.some(g => g.includes('[sS][sS][hH]'))) // ~/.ssh is not under /proj
+  assert.ok(grepGlob({ path: '/home/u' }, rules, '/proj').includes('!**/.[sS][sS][hH]'))
+  assert.ok(grepGlob({ path: '../..' }, rules, '/proj').includes('!**/.[sS][sS][hH]'))
+  assert.match(grepGlob({ glob: '.en*' }, rules, '/proj'), /^\.en\* !/) // exclusions go last
 })

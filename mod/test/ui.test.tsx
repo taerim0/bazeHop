@@ -13,13 +13,20 @@ const PANE = {
 const SURFACES = ['terminal', 'desktop'] as const
 
 /** Stands for the engine: a key in the env, an empty disk, a gateway with credit. */
-function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unknown } = {}) {
+function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unknown; listing?: string; sizes?: string; isSpawnRefused?: boolean } = {}) {
   const env: Record<string, string | undefined> = { BAZE_API_KEY: opts.key, BAZE_API_BASE: 'http://gw.test', HOME: '/home/u' }
-  const seen = { opened: 0, saved: opts.saved }
+  const seen = { opened: 0, saved: opts.saved, isOnline: true, remaining: 7000, spawned: [] as any[] }
   on('env.get', (_: unknown, e: { name: string }) => ({ value: env[e.name] }))
   on('fs.read', () => ({ value: '' }))
   on('session.root', () => ({ value: '/proj' }))
-  on('http.fetch', () => ({ value: { ok: true, status: 200, headers: {}, text: '{"total":{"remaining":7000}}' } }))
+  on('http.fetch', () => ({ value: { ok: seen.isOnline, status: seen.isOnline ? 200 : 500, headers: {}, text: JSON.stringify({ total: { remaining: seen.remaining } }) } }))
+  on('process.run', (_: unknown, e: any) => ({ value: { exitCode: 0, stdout: (JSON.stringify(e).includes('cat-file') ? opts.sizes : opts.listing) ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('agent.spawn', (_: unknown, e: any) => {
+    seen.spawned.push(e)
+    if (opts.isSpawnRefused) return { deny: 'no' }
+    const agentId = `a${seen.spawned.length}`
+    return { model: 'haiku', agentId, result: { agentId, resolvedModel: 'haiku' } }
+  })
   on('ui.toast', () => ({ value: undefined }))
   on('ui.status', () => ({ value: undefined }))
   on('ui.open', () => {
@@ -234,4 +241,79 @@ test('/bhop mode refuses a name it does not know', async ($, on) => {
   const seen = engine(on, { key: 'K' })
   expect((await $.command.run({ command: 'bhop', args: 'mode scan' })).text).toContain('사용법')
   expect(seen.saved).toBeUndefined()
+})
+
+test('the picker takes the automatic mode', async ($, on) => {
+  const seen = engine(on, { key: 'K' })
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.select({ key: 'mode', value: 'subagents-auto' })
+  expect((await pane.find({ key: 'mode' }))?.props?.value).toBe('subagents-auto')
+  expect(seen.saved).toBe('subagents-auto')
+  await pane.unmount()
+})
+
+test('refresh reads the balance again; a failed read keeps the last figure', async ($, on) => {
+  const seen = engine(on, { key: 'K' })
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Text', text: /조회하지 못함/ })).toBeDefined()
+  await pane.press({ key: 'refresh' })
+  expect(await pane.find({ type: 'Text', text: /^7,000$/ })).toBeDefined()
+  seen.remaining = 6000
+  await pane.press({ key: 'refresh' })
+  expect(await pane.find({ type: 'Text', text: /^6,000$/ })).toBeDefined()
+  seen.isOnline = false
+  await pane.press({ key: 'refresh' })
+  expect(await pane.find({ type: 'Text', text: /^6,000$/ })).toBeDefined()
+  await pane.unmount()
+})
+
+const LISTING = ['100644 a1 0\tsrc/a.ts', '100644 b2 0\tsrc/b.ts', '100644 c3 0\t.env', ''].join('\0')
+const SIZES = '90000\n90000\n10\n'
+
+test('/bhop scan asks in the pane; cancel sends nothing', async ($, on) => {
+  const seen = engine(on, { key: 'K', listing: LISTING, sizes: SIZES })
+  expect((await $.command.run({ command: 'bhop', args: 'scan src' })).text).toContain('시작을 누르기 전에는')
+  expect(seen.opened).toBe(1)
+  for (const surface of SURFACES) {
+    const pane = await $.ui.mount({ ...PANE, surface })
+    expect(await pane.find({ type: 'Text', text: /파일 2개를 에이전트 2개가/ })).toBeDefined()
+    expect(await pane.find({ type: 'Text', text: /차단 경로 1개/ })).toBeDefined()
+    expect(await pane.find({ type: 'Text', text: /Ajou 게이트웨이로 전송됩니다/ })).toBeDefined()
+    await pane.unmount()
+  }
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'scan-cancel' })
+  expect(await pane.find({ key: 'scan' })).toBeUndefined()
+  expect(seen.spawned.length).toBe(0)
+  await pane.unmount()
+})
+
+test('시작 starts one scanner a group and shows the progress; 중지 stops it', async ($, on) => {
+  const seen = engine(on, { key: 'K', listing: LISTING, sizes: SIZES })
+  await $.command.run({ command: 'bhop', args: 'scan' })
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'scan-start' })
+  expect(seen.spawned.map(e => e.subagent_type)).toEqual(['bazehop:scanner', 'bazehop:scanner'])
+  expect(seen.spawned[0].prompt).toContain('src/a.ts')
+  expect(await pane.find({ type: 'Text', text: /읽는 중 0\/2/ })).toBeDefined()
+  expect((await $.command.run({ command: 'bhop', args: 'scan' })).text).toContain('이미')
+  await pane.press({ key: 'scan-stop' })
+  expect(await pane.find({ type: 'Text', text: /멈추는 중/ })).toBeDefined()
+  await pane.unmount()
+})
+
+test('a scan whose agents all fail does not read as a clean one', async ($, on) => {
+  engine(on, { key: 'K', listing: LISTING, sizes: SIZES, isSpawnRefused: true })
+  await $.command.run({ command: 'bhop', args: 'scan --yes' })
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Text', text: /분석하지 못했습니다/ })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: /읽지 못한 파일 2개 · 에이전트를 시작하지 못함/ })).toBeDefined()
+  await pane.press({ key: 'scan-close' })
+  expect(await pane.find({ key: 'scan' })).toBeUndefined()
+  await pane.unmount()
+})
+
+test('/bhop scan says why it cannot run', async ($, on) => {
+  engine(on, { key: 'K' })
+  expect((await $.command.run({ command: 'bhop', args: 'scan' })).text).toContain('소스 파일이 없습니다')
 })

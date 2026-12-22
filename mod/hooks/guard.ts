@@ -66,7 +66,33 @@ export function blockedTool(tool: string, input: Input, rules: readonly Rule[]):
   }
   if (SHELLS.has(tool) && typeof input.command === 'string') return blockedText(input.command, rules, true)
   if (typeof input.pattern === 'string' && tool === 'Glob') return blockedBy(input.pattern, rules)
+  if (typeof input.glob === 'string' && tool === 'Grep') {
+    for (const glob of input.glob.split(/[\s,]+/)) {
+      const hit = glob && !glob.startsWith('!') ? blockedBy(glob, rules) : undefined
+      if (hit) return hit
+    }
+  }
   return undefined
+}
+
+/** `src` as a glob of any case, with no character that parts or groups globs. */
+const anyCase = (src: string) => src.replace(/[\s,[\]{}!]/g, '?').replace(/[a-z]/gi, c => `[${c.toLowerCase()}${c.toUpperCase()}]`)
+
+/**
+ * The `glob` a Grep runs with so that a search of a whole folder leaves blocked
+ * files out. The exclusions go last: the last glob that matches a file decides,
+ * and one naming a file finds it even when git ignores it.
+ */
+export function grepGlob(input: Input, rules: readonly Rule[], root: string): string {
+  const path = typeof input.path === 'string' ? input.path : ''
+  const isClear = !/(^|[\\/])\.\.([\\/]|$)|^~/.test(path)
+  const base = norm(/^([\\/]|[a-z]:)/i.test(path) ? path : `${root}/${path}`).replace(/\/\.$/, '')
+  const out = typeof input.glob === 'string' && input.glob.trim() ? [input.glob] : []
+  for (const r of rules) {
+    if ('name' in r) out.push(`!${anyCase(r.src)}`)
+    else if (!isClear || r.prefix.startsWith(`${base}/`)) out.push(`!**/${anyCase(r.prefix.slice(r.prefix.lastIndexOf('/') + 1))}`)
+  }
+  return out.join(' ')
 }
 
 /**
