@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { daysToReset, percentLeft, perDay } from '../hooks/view.ts'
+import { daysToReset, isWide, percentLeft, perDay } from '../hooks/view.ts'
 
 const kst = s => Date.parse(`${s}+09:00`)
 
@@ -27,4 +27,11 @@ test('per day spreads the balance over the days left', () => {
   assert.equal(perDay(5120, kst('2026-12-22T18:00:00')), 512)
   assert.equal(perDay(700, kst('2026-12-31T12:00:00')), 700)
   assert.equal(perDay(-5, kst('2026-12-31T12:00:00')), 0)
+})
+
+test('the pane is wide only when wider than tall and roomy', () => {
+  assert.equal(isWide(60, 40), false) // beside the chat
+  assert.equal(isWide(100, 60), false) // beside it on a large window
+  assert.equal(isWide(140, 15), true) // under the chat
+  assert.equal(isWide(50, 10), false) // short, but too narrow for two columns
 })

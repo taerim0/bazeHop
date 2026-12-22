@@ -27,3 +27,6 @@ export function percentLeft(balance: number): number {
 export function perDay(balance: number, now: number): number {
   return Math.max(0, Math.floor(balance / daysToReset(now)))
 }
+
+/** Whether the pane is wider than tall, a cell being about twice as tall as wide. */
+export const isWide = (columns: number, rows: number): boolean => columns >= 70 && columns > rows * 2
