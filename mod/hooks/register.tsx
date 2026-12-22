@@ -2,10 +2,27 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import { bazeRules, gatewayBody, gatewayHeaders, scrub } from './gateway'
-import { blockedInHistory, blockedTool, parseRules, type Rule } from './guard'
+import { blockedBy, blockedInHistory, blockedTool, parseRules, type Rule } from './guard'
 import { agentOf, DEFAULT_MODE, goesToAjou, GUIDE, GUIDE_END, guideChange, mainStaysPersonal, MODES, parseMode, READER, READER_TYPE, startsClean, type Mode } from './mode'
+import {
+  AT_ONCE,
+  candidates,
+  estimate,
+  groupPrompt,
+  type GroupResult,
+  GROUPS_MAX,
+  outsideRoot,
+  parseAnswer,
+  parseListing,
+  planScan,
+  reportPrompt,
+  SCANNER,
+  SCANNER_TYPE,
+  type ScanPlan,
+  unopened,
+} from './scan'
 import { daysToReset, isWide, MONTHLY, percentLeft, perDay, RING, ringSvg } from './view'
-import type { Route, RulesInfo, Switch } from '../types'
+import type { Route, RulesInfo, ScanView, Switch } from '../types'
 
 // bazehop: send the engine's model requests to the Ajou BAZE gateway while
 // bhop is on, and the same request to the person's own account when the
@@ -29,6 +46,9 @@ const rules = atom({ plugin: 'bazehop', key: 'rules' } as const, null as RulesIn
 const mode = atom({ plugin: 'bazehop', key: 'mode' } as const, DEFAULT_MODE as Mode)
 /** Blocked paths an ON press or a mode change found in the conversation, awaiting the pane's answer. */
 const confirm = atom({ plugin: 'bazehop', key: 'confirm' } as const, null as string[] | null)
+
+/** `/bhop scan` as the pane shows it; the run itself is in memory. */
+const scan = atom({ plugin: 'bazehop', key: 'scan' } as const, null as ScanView | null)
 
 type Cred = { key: string; host: string }
 type $ = EngineInterface
@@ -124,6 +144,35 @@ const LOGIN = '`npx @mindlogic-ai/baze login`'
  * spawn lands. A reload empties it, and those agents go on personal.
  */
 let cleanAgents = new Set<string>()
+
+/** A scan waiting for the pane's answer. */
+let planned: ScanPlan | undefined
+
+type Run = {
+  plan: ScanPlan
+  root: string
+  /** The next group to start. */
+  next: number
+  /** Groups being started, and the files of each agent at work. */
+  starting: number
+  live: Map<string, string[]>
+  /** Answers that came before their spawn was noted here. */
+  early: Map<string, string | undefined>
+  results: GroupResult[]
+  /** Paths the agents opened with Read, as they spelled them. */
+  opened: Set<string>
+  unread: string[]
+  done: number
+  stopped: string | null
+}
+let run: Run | undefined
+
+/**
+ * Every scanner this session started. Their requests go to Ajou in any mode,
+ * even off: the person's 시작 was for that. They never go personal, also not
+ * once their run is over.
+ */
+const scanners = new Set<string>()
 
 let poll: { cancel: () => void } | undefined
 
@@ -316,15 +365,164 @@ async function tellGuide($: $): Promise<void> {
   if (change) await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: change }] } })
 }
 
+const viewOf = (plan: ScanPlan, phase: ScanView['phase'], r?: Run): ScanView => {
+  const [low, high] = estimate(plan)
+  return {
+    phase,
+    target: plan.target,
+    files: plan.files,
+    groups: plan.groups.length,
+    blocked: plan.blocked,
+    large: plan.large.length,
+    low,
+    high,
+    done: r?.done ?? 0,
+    found: r ? candidates({ plan, results: r.results, unread: r.unread }) : 0,
+    unread: r?.unread.length ?? 0,
+    stopped: r?.stopped ?? null,
+  }
+}
+
+/** How a scan ended. One that read little must not sound like a clean bill. */
+function doneText(s: ScanView): string {
+  if (s.found) return `취약점 후보 ${s.found}개를 메인 대화가 확인합니다.`
+  if (s.unread >= s.files) return '분석하지 못했습니다. 읽은 파일이 없습니다.'
+  return s.unread ? '읽은 파일에서는 취약점 후보를 찾지 못했습니다.' : '취약점 후보를 찾지 못했습니다.'
+}
+
+/** Plans a scan of `target`; why it cannot run, or nothing once `planned`. */
+async function planTarget($: $, target: string): Promise<string | undefined> {
+  if (run) return 'bhop: 이미 취약점 분석을 하고 있습니다.'
+  if (!(await loadCred($))) return `bhop: Ajou 키가 없습니다. 먼저 ${LOGIN}을 실행해 주십시오.`
+  const root = await $.session.root()
+  let listed
+  try {
+    listed = await $.process.run(['git', 'ls-files', '-z', '--format=%(objectmode) %(objectsize)%x09%(path)', '--', target], { cwd: root })
+  } catch {
+    return 'bhop: git을 실행하지 못했습니다.'
+  }
+  if (listed.exitCode !== 0) return 'bhop: 파일 목록을 읽지 못했습니다. git 저장소(git 2.38 이상)의 폴더나 파일을 지정해 주십시오.'
+  const block = await loadBlock($)
+  const plan = planScan(target, parseListing(listed.stdout), p => blockedBy(`${root}/${p}`, block) !== undefined)
+  if (!plan.files) return 'bhop: 분석할 소스 파일이 없습니다. git이 추적하는 파일만 봅니다.'
+  if (plan.groups.length > GROUPS_MAX) {
+    return `bhop: 범위가 너무 넓습니다(파일 ${plan.files}개, 예상 ${estimate(plan).join('~')}크레딧). /bhop scan src처럼 폴더를 지정해 주십시오.`
+  }
+  planned = plan
+  await update($, scan, () => viewOf(plan, 'ask'))
+  return undefined
+}
+
+async function startScan($: $): Promise<void> {
+  const plan = planned
+  planned = undefined
+  if (!plan || run) {
+    if (!run) await update($, scan, () => null)
+    return
+  }
+  const root = await $.session.root()
+  const r: Run = { plan, root, next: 0, starting: 0, live: new Map(), early: new Map(), results: [], opened: new Set(), unread: [], done: 0, stopped: null }
+  run = r
+  await update($, scan, () => viewOf(plan, 'run', r))
+  await Promise.all(Array.from({ length: Math.min(AT_ONCE, plan.groups.length) }, () => launch($, r)))
+}
+
+/** Starts the next group's agent, if the run still goes. */
+async function launch($: $, r: Run): Promise<void> {
+  const group = r.stopped === null ? r.plan.groups[r.next] : undefined
+  if (!group) return
+  const nth = ++r.next
+  r.starting++
+  let id: string | undefined
+  try {
+    const started = await $.agent.spawn({ subagentType: SCANNER_TYPE, prompt: groupPrompt(r.root, group), description: `취약점 분석 ${nth}/${r.plan.groups.length}` })
+    id = started.agentId
+  } catch {
+    // counted as unread below
+  }
+  if (id) scanners.add(id)
+  if (id && !r.early.has(id)) {
+    r.live.set(id, group)
+    r.starting--
+    return
+  }
+  r.starting--
+  await settle($, r, group, id ? r.early.get(id) : undefined)
+}
+
+/** Takes one group's answer, or none when its agent failed, and goes on. */
+async function settle($: $, r: Run, group: string[], answer: string | undefined): Promise<void> {
+  if (answer === undefined) r.unread.push(...group)
+  else {
+    r.results.push(parseAnswer(answer))
+    r.unread.push(...unopened(group, r.opened, r.root))
+  }
+  r.done++
+  await launch($, r)
+  if (run !== r) return
+  const isOver = !r.live.size && !r.starting && (r.stopped !== null || r.next >= r.plan.groups.length)
+  if (!isOver) {
+    await update($, scan, () => viewOf(r.plan, 'run', r))
+    return
+  }
+  run = undefined
+  r.unread.push(...r.plan.groups.slice(r.next).flat())
+  const outcome = { plan: r.plan, results: r.results, unread: r.unread }
+  const found = candidates(outcome)
+  await update($, scan, () => viewOf(r.plan, 'done', r))
+  await refreshBalance($)
+  $.ui.toast(`bhop: ${doneText(viewOf(r.plan, 'done', r))}`)
+  // Resolves only once its turn starts, so it is not awaited here.
+  if (found) void $.prompt.submit({ text: reportPrompt(outcome) }).catch(() => $.ui.toast('bhop: 취약점 후보를 메인 대화에 넘기지 못했습니다. 다시 실행해 주십시오.'))
+}
+
+/** Stops a run: its agents' next requests are refused, so they end at once. */
+async function stopScan($: $, why: string): Promise<void> {
+  planned = undefined
+  const r = run
+  if (!r) {
+    await update($, scan, () => null)
+    return
+  }
+  if (r.stopped !== null) return
+  r.stopped = why
+  await update($, scan, () => viewOf(r.plan, 'run', r))
+}
+
+/** The answer a scanner's request gets instead of the personal account's. */
+const refused = (why: string) => ({
+  value: {
+    status: 400,
+    ok: false,
+    headers: { 'content-type': 'application/json' },
+    text: JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: `bhop scan: ${why}` } }),
+  },
+})
+
+/** `/bhop scan [경로] [--yes]`; the message to show. */
+async function scanCommand($: $, args: string): Promise<string> {
+  const isSure = /(^|\s)--yes(\s|$)/.test(args)
+  const target = args.replace(/(^|\s)--yes(?=\s|$)/, ' ').trim().replace(/^(["'])(.*)\1$/, '$2') || '.'
+  const problem = await planTarget($, target)
+  if (problem) return problem
+  if (isSure) {
+    await startScan($)
+    return 'bhop: 취약점 분석을 시작했습니다. 이 코드는 Ajou로 전송됩니다.'
+  }
+  await openPane($)
+  return 'bhop: 분석할 범위와 예상 크레딧을 패널에 띄웠습니다. 시작을 누르기 전에는 아무것도 보내지 않습니다.'
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'bhop',
-      description: 'bazehop: Ajou 크레딧을 먼저 사용합니다 (on | off | mode | status | panel)',
-      argumentHint: 'on | off | mode ajou-first|subagents|subagents-auto | status | panel',
+      description: 'bazehop: Ajou 크레딧을 먼저 사용합니다 (on | off | mode | scan | status | panel)',
+      argumentHint: 'on | off | mode ajou-first|subagents|subagents-auto | scan [경로] | status | panel',
     })
     try {
       await $.agent.register(READER)
+      await $.agent.register(SCANNER)
     } catch {
       // the guide still stands; Claude picks another agent
     }
@@ -346,6 +544,7 @@ export const register: Register = on => {
 
   on('command.run', { command: 'bhop' }, async ($, e) => {
     const arg = e.args.trim().toLowerCase()
+    if (/^scan(\s|$)/.test(arg)) return { text: await scanCommand($, e.args.trim().slice('scan'.length)) }
     if (arg === 'on' || arg === 'on force') {
       const text = await turnOn($, arg === 'on force')
       if (await read($, confirm)) await openPane($)
@@ -370,7 +569,7 @@ export const register: Register = on => {
       const where = whereText(await read($, isOn), await read($, route), await read($, mode))
       return { text: `bhop ${where}${b === null ? '' : ` · Ajou 잔액 ${fmt(b)}`}\nbaze.md: ${rulesText(info)} (${info.common ?? '?'})` }
     }
-    return { text: '사용법: /bhop on | off | mode | status | panel' }
+    return { text: '사용법: /bhop on | off | mode | scan | status | panel' }
   })
 
   // One item in the footer under the prompt, beside the engine's own labels;
@@ -407,6 +606,7 @@ export const register: Register = on => {
     const info = await read($, rules)
     const log = await read($, switches)
     const ask = await read($, confirm)
+    const s = await read($, scan)
     const now = await $.clock.now()
     const days = daysToReset(now)
     const pct = b === null ? 0 : percentLeft(b)
@@ -527,6 +727,34 @@ export const register: Register = on => {
             </Box>
           </Box>
         )}
+        {s && (
+          <Box key="scan" flexDirection="column" marginBottom={1} paddingX={1} borderStyle="round" borderColor="promptBorder">
+            <Text weight="semibold">
+              취약점 분석 · {s.target === '.' ? '프로젝트 전체' : s.target}
+            </Text>
+            {s.phase === 'ask' && (
+              <Box flexDirection="column">
+                <Text>파일 {s.files}개를 에이전트 {s.groups}개가 읽습니다.</Text>
+                <Text>예상 {s.low}~{s.high}크레딧{b === null ? '' : ` (남은 ${fmt(b)})`}</Text>
+                {s.blocked + s.large > 0 && <Text size="caption" dimColor>제외: 차단 경로 {s.blocked}개, 너무 큰 파일 {s.large}개</Text>}
+                <Text color="warning">시작하면 이 코드가 Ajou 게이트웨이로 전송됩니다.</Text>
+              </Box>
+            )}
+            {s.phase === 'run' && <Text>{s.stopped === null ? `읽는 중 ${s.done}/${s.groups} · 후보 ${s.found}개` : `멈추는 중 · ${s.stopped}`}</Text>}
+            {s.phase === 'done' && (
+              <Box flexDirection="column">
+                <Text>{doneText(s)}</Text>
+                {s.unread > 0 && <Text color="warning">읽지 못한 파일 {s.unread}개{s.stopped === null ? '' : ` · ${s.stopped}`}</Text>}
+              </Box>
+            )}
+            <Box marginTop={1} flexDirection="row" columnGap={1}>
+              {s.phase === 'ask' && <Button key="scan-start" variant="primary" label="시작" onPress={() => startScan($)} />}
+              {s.phase === 'ask' && <Button key="scan-cancel" label="취소" onPress={() => stopScan($, '취소함')} />}
+              {s.phase === 'run' && s.stopped === null && <Button key="scan-stop" label="중지" onPress={() => stopScan($, '사용자가 중지함')} />}
+              {s.phase === 'done' && <Button key="scan-close" label="닫기" onPress={() => stopScan($, '닫음')} />}
+            </Box>
+          </Box>
+        )}
         <Box flexDirection="row" justifyContent="space-between" alignItems="center">
           <Text weight="semibold">
             <Text color={color}>{dot}</Text> {headline(on_, r, m)}
@@ -546,6 +774,15 @@ export const register: Register = on => {
   // clean subagent keeps to it on the personal account too: its requests may
   // go to Ajou again once the balance is back.
   on('tool.call', async ($, e, next) => {
+    if (e.agentId !== undefined && scanners.has(e.agentId)) {
+      const input = e as unknown as Record<string, unknown>
+      const root = await $.session.root()
+      const why = blockedTool(e.tool, input, await loadBlock($)) ?? outsideRoot(e.tool, input, root)
+      if (why !== undefined) return { deny: `bhop scan: 차단 경로나 프로젝트 폴더 밖(${why})은 읽지 않습니다.` }
+      const ran = await next(e)
+      if (e.tool === 'Read' && ran.deny === undefined && typeof input.file_path === 'string') run?.opened.add(input.file_path)
+      return ran
+    }
     if (!(await read($, isOn))) return next(e)
     const m = await read($, mode)
     if (m === 'ajou-first' && (await read($, route)).kind !== 'ajou') return next(e)
@@ -556,7 +793,7 @@ export const register: Register = on => {
     return {
       deny: `bhop: Ajou로 보내는 중에는 차단 경로(${hit})를 다루지 않습니다. 필요하면 사용자에게 /bhop off 후 다시 요청해 달라고 안내해 주십시오.`,
     }
-  })
+  }).catch(($, e, next) => (e.agentId !== undefined && scanners.has(e.agentId) ? { deny: 'bhop scan: 확인하지 못해 막았습니다.' } : next(e)))
 
   // The model hears of the reader only while the guide stands.
   on('agent.offer', { agent: READER_TYPE }, async ($, e, next) => ((await delegates($)) ? next(e) : { isOffered: false }))
@@ -571,12 +808,34 @@ export const register: Register = on => {
   // Where main stays personal, note each agent that starts with a context of its own; only
   // these go to Ajou (mode.ts).
   on('agent.spawn', async ($, e, next) => {
+    if (e.subagentType === SCANNER_TYPE) {
+      const started = await next(e)
+      if (started.agentId) scanners.add(started.agentId)
+      return started
+    }
     const agents = cleanAgents
     const covered = startsClean(e) && (await sendsSubagents($))
     const started = await next(e)
     // Turned off or changed meanwhile, `cleanAgents` is another set by now.
     if (covered && started.agentId) agents.add(started.agentId)
     return started
+  })
+
+  // Only `/bhop scan` starts a scanner.
+  on('agent.offer', { agent: SCANNER_TYPE }, () => ({ isOffered: false }))
+
+  on('turn.complete', async ($, e, next) => {
+    const result = await next(e)
+    const id = e.agentId
+    const r = run
+    if (id === undefined || !r || !scanners.has(id)) return result
+    const answer = e.reason === 'answer' ? e.answer : undefined
+    const group = r.live.get(id)
+    if (group) {
+      r.live.delete(id)
+      await settle($, r, group, answer)
+    } else r.early.set(id, answer)
+    return result
   })
 
   // Record which tools come from claude.ai connectors, so a routed request
@@ -598,9 +857,25 @@ export const register: Register = on => {
       return next(e)
     }
     if (url.pathname !== '/v1/messages') return next(e)
+    const agent = agentOf(e.init?.headers as Record<string, string> | undefined)
+    if (agent !== undefined && scanners.has(agent)) {
+      if (!run || run.stopped !== null) return refused('분석이 끝났습니다.')
+      const key = await loadCred($)
+      const safe = key && gatewayBody(e.init?.body, new Set(await read($, connectorTools)))
+      if (!key || safe === undefined) return refused('안전하게 보낼 수 없습니다.')
+      const sent = await next({
+        ...e,
+        url: `${gateway(key)}/claude${url.pathname}${url.search}`,
+        init: { ...e.init, headers: gatewayHeaders(e.init?.headers as Record<string, string> | undefined, key.key), body: safe, compress: undefined },
+      })
+      if (sent.deny !== undefined) return refused('게이트웨이로 보내지 못했습니다.')
+      if (!FALLBACK.has(sent.value.status)) return sent
+      const why = sent.value.status === 402 ? 'Ajou 크레딧이 소진됨' : `Ajou 키 오류 ${sent.value.status}`
+      await stopScan($, why)
+      return refused(why)
+    }
     if (!(await read($, isOn))) return next(e)
     if ((await read($, route)).kind !== 'ajou') return next(e)
-    const agent = agentOf(e.init?.headers as Record<string, string> | undefined)
     if (!goesToAjou(await read($, mode), agent, cleanAgents)) return next(e)
 
     const cred = await loadCred($)
@@ -640,5 +915,8 @@ export const register: Register = on => {
       $.ui.toast(`bhop: Ajou 키가 거절되어(${status}) 개인 계정으로 전환합니다.`)
     }
     return next(e)
-  }).catch(($, e, next) => next(e))
+  }).catch(($, e, next) => {
+    const agent = agentOf(e.init?.headers as Record<string, string> | undefined)
+    return agent !== undefined && scanners.has(agent) ? refused('요청을 처리하지 못했습니다.') : next(e)
+  })
 }

@@ -11,6 +11,24 @@ export type Switch = { at: number; text: string }
 /** Which baze.md files the next Ajou request will carry. */
 export type RulesInfo = { common: string | null; hasCommon: boolean; hasProject: boolean }
 
+/** What the pane shows of `/bhop scan`. */
+export type ScanView = {
+  phase: 'ask' | 'run' | 'done'
+  target: string
+  files: number
+  groups: number
+  blocked: number
+  large: number
+  low: number
+  high: number
+  done: number
+  found: number
+  /** Files no agent finished. */
+  unread: number
+  /** Why it stopped early. */
+  stopped: string | null
+}
+
 declare module 'claude-code' {
   interface PluginState {
     bazehop: {
@@ -20,6 +38,7 @@ declare module 'claude-code' {
       connectorTools: string[]
       switches: Switch[]
       rules: RulesInfo | null
+      scan: ScanView | null
       /** `Mode` of hooks/mode.ts, spelled out: this file may import nothing. */
       mode: 'ajou-first' | 'subagents' | 'subagents-auto'
       /** Blocked paths an ON press or a mode change found, awaiting the pane's answer. */

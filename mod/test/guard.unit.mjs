@@ -45,3 +45,10 @@ test('history: tool calls on blocked paths and blocked folders spelled out', () 
   assert.deepEqual(blockedInHistory(messages, rules).sort(), ['.env', '~/notes/private'])
   assert.deepEqual(blockedInHistory([{ role: 'user', content: 'a .env file is fine to talk about' }], rules), [])
 })
+
+test('a writing tool is judged by its path too', () => {
+  const rules = parseRules(undefined, '/home/u')
+  for (const tool of ['Write', 'Edit']) assert.equal(blockedTool(tool, { file_path: '/proj/.env' }, rules), '.env')
+  assert.equal(blockedTool('NotebookEdit', { notebook_path: '/home/u/.ssh/a.ipynb' }, rules), '~/.ssh')
+  assert.equal(blockedTool('Write', { file_path: '/proj/a.ts' }, rules), undefined)
+})
