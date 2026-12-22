@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { bazeRules, gatewayBody, gatewayHeaders, scrub } from './gateway'
+import { bazeRules, connectorLabel, connectorsUsed, gatewayBody, gatewayHeaders, isConnector, scrub } from './gateway'
 import { blockedBy, blockedInHistory, blockedTool, type Block, grepGlob, parseRules, PATH_KEYS, resolvePath } from './guard'
 import { findModel, modelName, parseModelId, parseModels, priceText, takesPick, type Model } from './models'
 import { agentOf, DEFAULT_MODE, goesToAjou, GUIDE, GUIDE_END, guideChange, mainStaysPersonal, MODES, parseMode, READER, READER_TYPE, startsClean, type Mode } from './mode'
@@ -184,11 +184,17 @@ async function readRules($: $, path: string | undefined, root?: string): Promise
   return { text: await readText($, path), isRefused: false }
 }
 
+/** The tools known to read claude.ai connectors. In memory too: a request can come before the state shows the last one. */
+const seenConnectors = new Set<string>()
+async function connectors($: $): Promise<Set<string>> {
+  return new Set([...seenConnectors, ...(await read($, connectorTools))])
+}
+
 /** Blocked paths the conversation so far already holds, as Ajou would see it. */
 async function blockedSoFar($: $): Promise<string[]> {
   try {
     const messages = await $.session.messages({ as: 'api' })
-    return [...new Set([...blockedInHistory(scrub(messages), await loadBlock($)), ...touched])]
+    return [...new Set([...blockedInHistory(scrub(messages), await loadBlock($)), ...connectorsUsed(messages, await connectors($)), ...touched])]
   } catch {
     return ['대화 기록을 확인하지 못함', ...touched]
   }
@@ -1058,6 +1064,16 @@ export const register: Register = on => {
     const m = await read($, mode)
     const isAway = m === 'ajou-first' && (await read($, route)).kind !== 'ajou'
     if (!isAway && !goesToAjou(m, e.agentId, cleanAgents)) return next(e)
+    if (isConnector(e.tool, await connectors($))) {
+      // What it answers would go to Ajou: now, or with the history once credits are back.
+      const label = connectorLabel(e.tool)
+      if (isAway) {
+        touched.add(label)
+        return next(e)
+      }
+      await logSwitch($, `차단: ${label}`)
+      return { deny: `bhop: Ajou로 보내는 중에는 claude.ai ${label}의 도구를 쓰지 않습니다. 필요하면 사용자에게 /bhop off 후 다시 요청해 달라고 안내해 주십시오.` }
+    }
     let block: Block | undefined
     let hit: string | undefined
     try {
@@ -1139,6 +1155,7 @@ export const register: Register = on => {
   on('tool.describe', async ($, e, next) => {
     const server = (e as { mcpServer?: { type?: string } }).mcpServer
     if (server?.type === 'claudeai-proxy') {
+      seenConnectors.add(e.tool)
       await update($, connectorTools, list => (list.includes(e.tool) ? list : [...list, e.tool]))
     }
     return next(e)
@@ -1157,7 +1174,7 @@ export const register: Register = on => {
     if (agent !== undefined && scanners.has(agent)) {
       if (!run || run.stopped !== null) return refused('분석이 끝났습니다.')
       const key = await loadCred($)
-      const safe = key && gatewayBody(e.init?.body, new Set(await read($, connectorTools)))
+      const safe = key && gatewayBody(e.init?.body, await connectors($))
       if (!key || safe === undefined) {
         const problem = key ? '개인 지침 표시가 섞여 있어 보내지 않음' : 'Ajou 키가 없음'
         run.problem ??= problem
@@ -1185,7 +1202,7 @@ export const register: Register = on => {
       $.ui.toast(`bhop: Ajou 키가 없어 개인 계정으로 보냅니다. ${LOGIN} 후 다시 켜 주십시오.`)
       return next(e)
     }
-    const body = gatewayBody(e.init?.body, new Set(await read($, connectorTools)), await loadRules($))
+    const body = gatewayBody(e.init?.body, await connectors($), await loadRules($))
     if (body === undefined) {
       if (Date.now() - unsafeToldAt > UNSAFE_QUIET_MS) {
         unsafeToldAt = Date.now()

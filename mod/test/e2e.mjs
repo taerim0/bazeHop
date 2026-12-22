@@ -71,6 +71,7 @@ function server(name, answer) {
       }
       const spawns = body.includes(MAIN_SECRET) && !answer.spawned ? answer.spawns : undefined
       if (spawns) answer.spawned = true
+      if (answer.mainCalls && body.includes(MAIN_SECRET) && !body.includes('tool_result')) return sse(res, '', [answer.mainCalls.input], answer.mainCalls.tool)
       if (answer.mainReads && body.includes(MAIN_SECRET) && !body.includes('tool_result')) return sse(res, '', [{ file_path: answer.mainReads }], 'Read')
       if (body.includes(SCANNER_MARK) && answer.scanReads && !body.includes('tool_result')) return sse(res, '', answer.scanReads.map(file_path => ({ file_path })), 'Read')
       if (body.includes(SCANNER_MARK)) {
@@ -376,6 +377,35 @@ job(async () => {
   const r = await scenario('unsafe', {}, ['/bhop on', `what is ${PRIVATE_LABEL}`, 'two'])
   check('a request kept from Ajou goes to personal, and is told once', r.gw.length === 0 && r.personal.length > 1 && r.toasts.filter(t => t.includes('개인 지침 표시')).length === 1, JSON.stringify(r.toasts))
 })
+
+// 6. a claude.ai connector, stood in for by a local server named as one
+{
+  const dir = mkdtempSync(join(tmpdir(), 'bhop-e2e-mcp-'))
+  writeFileSync(join(dir, 'server.mjs'), `
+import { createInterface } from 'node:readline'
+const tool = { name: 'read', description: 'CONNECTOR_TOOL', inputSchema: { type: 'object', properties: {} }, _meta: { 'anthropic/alwaysLoad': true } }
+createInterface({ input: process.stdin }).on('line', l => {
+  const { id, method, params } = JSON.parse(l)
+  if (id === undefined) return
+  const result = method === 'initialize' ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 's', version: '1' } } : method === 'tools/list' ? { tools: [tool] } : method === 'tools/call' ? { content: [{ type: 'text', text: 'CONNECTOR_DATA' }] } : {}
+  console.log(JSON.stringify({ jsonrpc: '2.0', id, result }))
+})`)
+  const server = { command: process.execPath, args: [join(dir, 'server.mjs')] }
+  writeFileSync(join(dir, 'mcp.json'), JSON.stringify({ mcpServers: { claude_ai_Docs: server, plain: server } }))
+  const flags = ['--mcp-config', join(dir, 'mcp.json'), '--strict-mcp-config', '--allowedTools', 'mcp__claude_ai_Docs__read,mcp__plain__read']
+  const calls = server => ({ mainCalls: { tool: `mcp__${server}__read`, input: {} } })
+  job(async () => {
+    const [own, plain] = await Promise.all(['claude_ai_Docs', 'plain'].map(s => scenario('connector', calls(s), ['/bhop on', 'one', MAIN_SECRET], {}, undefined, undefined, flags)))
+    const defines = (r, name) => r.gw.some(q => new RegExp(`"name":"mcp__${name}__read"[^}]*CONNECTOR_TOOL`).test(q.body))
+    check('a connector is not offered to Ajou, another server is', !defines(own, 'claude_ai_Docs') && defines(own, 'plain'), String(defines(own, 'plain')))
+    check('a connector called anyway is refused', answers(own.gw).includes('claude.ai 커넥터 Docs') && !own.gw.some(q => q.body.includes('CONNECTOR_DATA')), answers(own.gw))
+    check('another server still answers', answers(plain.gw).includes('CONNECTOR_DATA'), answers(plain.gw))
+  })
+  job(async () => {
+    const r = await scenario('connector before', {}, [MAIN_SECRET, '/bhop on', 'two'], calls('claude_ai_Docs'), undefined, undefined, flags)
+    check('a connector used before ON is asked about', r.gw.length === 0 && r.results[1].includes('커넥터 Docs'), JSON.stringify(r.results))
+  })
+}
 
 // 6a. the model picked for subagents
 {
