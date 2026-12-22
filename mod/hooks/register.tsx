@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import { bazeRules, gatewayBody, gatewayHeaders, scrub } from './gateway'
 import { blockedInHistory, blockedTool, parseRules, type Rule } from './guard'
-import { agentOf, DEFAULT_MODE, goesToAjou, GUIDE, GUIDE_END, guideChange, mainStaysPersonal, MODES, parseMode, startsClean, type Mode } from './mode'
+import { agentOf, DEFAULT_MODE, goesToAjou, GUIDE, GUIDE_END, guideChange, mainStaysPersonal, MODES, parseMode, READER, READER_TYPE, startsClean, type Mode } from './mode'
 import { daysToReset, isWide, MONTHLY, percentLeft, perDay, RING, ringSvg } from './view'
 import type { Route, RulesInfo, Switch } from '../types'
 
@@ -300,6 +300,11 @@ async function sendsSubagents($: $): Promise<boolean> {
   return (await read($, isOn)) && mainStaysPersonal(await read($, mode))
 }
 
+/** Whether Claude is to hand work to Ajou's subagents by itself now. */
+async function delegates($: $): Promise<boolean> {
+  return (await read($, isOn)) && (await read($, mode)) === 'subagents-auto' && (await read($, route)).kind === 'ajou'
+}
+
 /**
  * Tells the main conversation to use subagents, or that it no longer should. A
  * row at the end leaves what was sent before, and its cache, as they are. What
@@ -307,8 +312,7 @@ async function sendsSubagents($: $): Promise<boolean> {
  * the row brings it again.
  */
 async function tellGuide($: $): Promise<void> {
-  const wanted = (await read($, isOn)) && (await read($, mode)) === 'subagents-auto' && (await read($, route)).kind === 'ajou'
-  const change = guideChange(wanted, await $.session.messages({ as: 'api' }))
+  const change = guideChange(await delegates($), await $.session.messages({ as: 'api' }))
   if (change) await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: change }] } })
 }
 
@@ -319,6 +323,11 @@ export const register: Register = on => {
       description: 'bazehop: Ajou 크레딧을 먼저 사용합니다 (on | off | mode | status | panel)',
       argumentHint: 'on | off | mode ajou-first|subagents|subagents-auto | status | panel',
     })
+    try {
+      await $.agent.register(READER)
+    } catch {
+      // the guide still stands; Claude picks another agent
+    }
     $.ui.status(undefined) // the footer item replaced the status line
     const started = await next(e)
     void refreshRules($)
@@ -548,6 +557,9 @@ export const register: Register = on => {
       deny: `bhop: Ajou로 보내는 중에는 차단 경로(${hit})를 다루지 않습니다. 필요하면 사용자에게 /bhop off 후 다시 요청해 달라고 안내해 주십시오.`,
     }
   })
+
+  // The model hears of the reader only while the guide stands.
+  on('agent.offer', { agent: READER_TYPE }, async ($, e, next) => ((await delegates($)) ? next(e) : { isOffered: false }))
 
   // At `turn.start` the turn's first request is already made: a row added there
   // goes with the one after.
