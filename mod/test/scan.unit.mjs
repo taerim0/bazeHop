@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { candidates, estimate, FILE_MAX, FINDINGS_MAX, GROUP_BYTES, isInside, outsideRoot, parseAnswer, parseListing, planScan, reportPrompt, unopened, groupPrompt, handedBack, warningPrompt, withSizes } from '../hooks/scan.ts'
+import { candidates, estimate, FILE_MAX, FINDINGS_MAX, fromRoot, GROUP_BYTES, isInside, outsideRoot, parseAnswer, parseListing, planScan, reportPrompt, unopened, groupPrompt, handedBack, warningPrompt, withSizes } from '../hooks/scan.ts'
 
 const never = () => false
 
@@ -95,4 +95,11 @@ test('a report the engine sends on is known by its agent; its warning is kept', 
 test('the estimate covers a real scan: 400 KB in four groups took about 45', () => {
   const [low, high] = estimate({ target: '', groups: [['a'], ['b'], ['c'], ['d']], files: 37, bytes: 399_778, blocked: 0, large: [] })
   assert.ok(low < 45 && 45 < high && high < 90, `${low}~${high}`)
+})
+
+test('a target is read as a path from the project', () => {
+  const root = 'C:\\Users\\me\\My-App'
+  for (const [asked, to] of [['.', '.'], ['./src/', 'src'], ['src\\Ui', 'src/Ui'], ['C:/Users/me/My-App/src/A.ts', 'src/A.ts'], ['c:\\users\\me\\my-app', '.'], ['/c/Users/me/My-App/src', 'src']]) assert.equal(fromRoot(asked, root), to, asked)
+  for (const asked of ['..', '../x', 'src/../../x', '~/x', 'C:/Users/me/My-App2', 'D:/x']) assert.equal(fromRoot(asked, root), undefined, asked)
+  assert.equal(fromRoot('/proj/a', '/proj'), 'a')
 })

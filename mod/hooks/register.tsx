@@ -8,8 +8,10 @@ import {
   AT_ONCE,
   candidates,
   estimate,
+  fromRoot,
   groupPrompt,
   isInside,
+  oneLine,
   type GroupResult,
   GROUPS_MAX,
   outsideRoot,
@@ -20,6 +22,7 @@ import {
   SCANNER,
   SCANNER_TYPE,
   type ScanPlan,
+  type Tracked,
   unopened,
   handedBack,
   warningPrompt,
@@ -39,6 +42,9 @@ const DEFAULT_HOST = 'https://factchat-cloud.mindlogic.ai'
 const FALLBACK = new Set([401, 402, 403, 404])
 /** Below this balance an exhausted route does not try Ajou again. */
 const RESUME_AT = 100
+/** How far below the project a scan looks for repositories. */
+const REPO_DEPTH = 3
+const REPO_DIRS_MAX = 400
 const POLL_MS = 5 * 60 * 1000
 
 const isOn = atom({ plugin: 'bazehop', key: 'isOn' } as const, false)
@@ -468,32 +474,105 @@ function doneText(s: ScanView): string {
   return s.unread ? '읽은 파일에서는 취약점 후보를 찾지 못했습니다.' : '취약점 후보를 찾지 못했습니다.'
 }
 
-/** Plans a scan of `target`; why it cannot run, or nothing once `planned`. */
-async function planTarget($: $, target: string): Promise<string | undefined> {
-  if (run) return 'bhop: 이미 취약점 분석을 하고 있습니다.'
-  if (!(await loadCred($))) return `bhop: Ajou 키가 없습니다. 먼저 ${LOGIN}을 실행해 주십시오.`
+type Listed = { exitCode: number; tracked: Tracked[]; sizes: string; isCut: boolean }
+
+/** The files git tracks at `spec` in the folder `at` ('' for the project's own), by their path from the project. */
+async function listTracked($: $, at: string, spec: string, isLiteral: boolean): Promise<Listed> {
   const root = await $.session.root()
-  let listed
-  let sized
-  let tracked
-  try {
-    listed = await $.process.run(['git', 'ls-files', '-s', '-z', '--', target], { cwd: root })
-    tracked = parseListing(listed.stdout)
-    sized = await $.process.run(['git', 'cat-file', '--batch-check=%(objectsize)'], { cwd: root, stdin: tracked.map(f => `${f.id}\n`).join('') })
-  } catch {
-    return 'bhop: git을 실행하지 못했습니다.'
+  const cwd = at ? `${root}/${at}` : root
+  const listed = await $.process.run(['git', ...(isLiteral ? ['--literal-pathspecs'] : []), 'ls-files', '-s', '-z', '--', spec], { cwd })
+  if (listed.exitCode !== 0) return { exitCode: listed.exitCode, tracked: [], sizes: '', isCut: false }
+  const tracked = parseListing(listed.stdout)
+  const sized = await $.process.run(['git', 'cat-file', '--batch-check=%(objectsize)'], { cwd, stdin: tracked.map(f => `${f.id}\n`).join('') })
+  return { exitCode: sized.exitCode, tracked: tracked.map(f => ({ ...f, path: at ? `${at}/${f.path}` : f.path })), sizes: sized.stdout, isCut: listed.isStdoutTruncated }
+}
+
+/** Git repositories a few folders below `from`, not those inside another. */
+async function reposBelow($: $, from: string): Promise<{ repos: string[]; isCut: boolean }> {
+  const root = await $.session.root()
+  const repos: string[] = []
+  let level = [from]
+  let looked = 0
+  for (let depth = 0; depth <= REPO_DEPTH && level.length; depth++) {
+    looked += level.length
+    if (looked > REPO_DIRS_MAX) return { repos, isCut: true }
+    const below = await Promise.all(
+      level.map(async dir => {
+        const entries = await $.fs.list(dir ? `${root}/${dir}` : root).catch(() => [])
+        if (dir !== from && entries.some(e => e.name === '.git')) {
+          repos.push(dir)
+          return []
+        }
+        // A link is not a `dir`, so none is followed out of the project.
+        return entries.filter(e => e.kind === 'dir' && !e.name.startsWith('.') && e.name !== 'node_modules').map(e => (dir ? `${dir}/${e.name}` : e.name))
+      }),
+    )
+    level = below.flat()
   }
-  if (listed.exitCode !== 0 || sized.exitCode !== 0) return 'bhop: 파일 목록을 읽지 못했습니다. git 저장소의 폴더나 파일을 지정해 주십시오.'
-  if (listed.isStdoutTruncated) return 'bhop: 파일이 너무 많습니다. /bhop scan src처럼 폴더를 지정해 주십시오.'
+  return { repos: repos.sort(), isCut: false }
+}
+
+/** What `target`, a path from the project, is: its folder and name there, or undefined when it is not there or leads out. */
+async function placeOf($: $, target: string): Promise<{ at: string; spec: string } | undefined> {
+  if (target === '.') return { at: '', spec: '.' }
+  const root = await $.session.root()
+  const stat = await $.fs.stat(`${root}/${target}`).catch(() => undefined)
+  if (!stat) return undefined
+  const real = await realPath($, `${root}/${target}`)
+  if (!real || !isInside(real, (await realPath($, root)) ?? root)) return undefined
+  if (stat.kind === 'dir') return { at: target, spec: '.' }
+  const cut = target.lastIndexOf('/')
+  return { at: target.slice(0, Math.max(cut, 0)), spec: target.slice(cut + 1) }
+}
+
+/**
+ * Plans a scan of `asked`: why it cannot run, or nothing once `planned`. Where
+ * the project is no repository but holds one, that one is meant; `isGuessed`
+ * then, as the person did not name it.
+ */
+async function planTarget($: $, asked: string): Promise<{ problem?: string; isGuessed?: boolean }> {
+  if (run) return { problem: 'bhop: 이미 취약점 분석을 하고 있습니다.' }
+  if (!(await loadCred($))) return { problem: `bhop: Ajou 키가 없습니다. 먼저 ${LOGIN}을 실행해 주십시오.` }
+  const root = await $.session.root()
+  let target = fromRoot(asked, root)
+  if (target === undefined) return { problem: 'bhop: 이 세션의 폴더 안만 분석할 수 있습니다. 다른 폴더는 그 폴더에서 새 세션을 열어 주십시오.' }
+  let isGuessed = false
+  let listed: Listed
+  try {
+    const place = await placeOf($, target)
+    // Not on the disk: perhaps a pattern, which git reads.
+    listed = place ? await listTracked($, place.at, place.spec, true) : await listTracked($, '', target, false)
+    if (listed.exitCode !== 0) {
+      // A file that is there but in no repository has none below it to look in.
+      const isFile = place !== undefined && place.spec !== '.'
+      const { repos, isCut } = isFile ? { repos: [], isCut: false } : await reposBelow($, place?.at ?? '')
+      const [only] = repos
+      if (!only) return { problem: 'bhop: git 저장소를 찾지 못했습니다. git이 추적하는 파일만 분석할 수 있으니, 저장소 폴더를 지정하거나 그 폴더에서 새 세션을 열어 주십시오.' }
+      const inside = place ? only : `${only}/${target}`
+      const there = repos.length === 1 && !isCut ? await placeOf($, inside) : undefined
+      if (!there) {
+        const some = repos.slice(0, 5).map(r => `\n- /bhop scan ${oneLine(r)}`).join('')
+        const why = isCut ? '폴더가 많아 git 저장소를 다 찾아보지 못했습니다' : repos.length > 1 ? '이 폴더 안에 git 저장소가 여럿입니다' : `${oneLine(target)}을(를) 찾지 못했습니다`
+        return { problem: `bhop: ${why}. 저장소 폴더를 지정해 주십시오.${some}${repos.length > 5 ? `\n- 그 밖에 ${repos.length - 5}개` : ''}` }
+      }
+      target = inside
+      isGuessed = true
+      listed = await listTracked($, there.at, there.spec, true)
+    }
+  } catch {
+    return { problem: 'bhop: git을 실행하지 못했습니다.' }
+  }
+  if (listed.exitCode !== 0) return { problem: 'bhop: git이 파일 목록을 주지 않았습니다. 그 폴더에서 git status가 되는지 확인해 주십시오.' }
+  if (listed.isCut) return { problem: 'bhop: 파일이 너무 많습니다. /bhop scan src처럼 폴더를 지정해 주십시오.' }
   const block = await loadBlock($)
-  const plan = planScan(target, withSizes(tracked, sized.stdout), p => blockedBy(`${root}/${p}`, block) !== undefined)
-  if (!plan.files) return 'bhop: 분석할 소스 파일이 없습니다. git이 추적하는 파일만 봅니다.'
+  const plan = planScan(target, withSizes(listed.tracked, listed.sizes), p => blockedBy(`${root}/${p}`, block) !== undefined)
+  if (!plan.files) return { problem: 'bhop: 분석할 소스 파일이 없습니다. git이 추적하는 파일만 봅니다.' }
   if (plan.groups.length > GROUPS_MAX) {
-    return `bhop: 범위가 너무 넓습니다(파일 ${plan.files}개, 예상 ${estimate(plan).join('~')}크레딧). /bhop scan src처럼 폴더를 지정해 주십시오.`
+    return { problem: `bhop: 범위가 너무 넓습니다(파일 ${plan.files}개, 예상 ${estimate(plan).join('~')}크레딧). /bhop scan src처럼 폴더를 지정해 주십시오.` }
   }
   planned = plan
   await update($, scan, () => viewOf(plan, 'ask'))
-  return undefined
+  return { isGuessed }
 }
 
 async function startScan($: $): Promise<void> {
@@ -588,13 +667,14 @@ const refused = (why: string) => ({
 async function scanCommand($: $, args: string): Promise<string> {
   const isSure = /(^|\s)--yes(\s|$)/.test(args)
   const target = args.replace(/(^|\s)--yes(?=\s|$)/, ' ').trim().replace(/^(["'])(.*)\1$/, '$2') || '.'
-  const problem = await planTarget($, target)
+  const { problem, isGuessed } = await planTarget($, target)
   if (problem) return problem
-  if (isSure) {
+  if (isSure && !isGuessed) {
     await startScan($)
     return 'bhop: 취약점 분석을 시작했습니다. 이 코드는 Ajou로 전송됩니다.'
   }
   await openPane($)
+  if (isGuessed) return `bhop: 이 폴더 안의 git 저장소 ${oneLine(planned?.target ?? '')}을(를) 찾아 패널에 띄웠습니다. 시작을 누르기 전에는 아무것도 보내지 않습니다.`
   return 'bhop: 분석할 범위와 예상 크레딧을 패널에 띄웠습니다. 시작을 누르기 전에는 아무것도 보내지 않습니다.'
 }
 
