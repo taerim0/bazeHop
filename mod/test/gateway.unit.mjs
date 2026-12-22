@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
-import { PRIVATE_LABEL, RULES_MAX, bazeRules, gatewayBody, gatewayHeaders, stripPrivate } from '../hooks/gateway.ts'
+import { bazeRules, connectorLabel, connectorsUsed, gatewayBody, gatewayHeaders, isConnector, PRIVATE_LABEL, RULES_MAX, stripPrivate } from '../hooks/gateway.ts'
 
 const END = '</' + 'system-reminder>'
 const reminder = [
@@ -131,4 +131,44 @@ test('bhop\'s own source may be read through the gateway', () => {
     const raw = JSON.stringify({ messages: [{ role: 'user', content: [{ type: 'tool_result', content }] }] })
     assert.ok(gatewayBody(raw, new Set()), f.name)
   }
+})
+
+test('the address the engine adds is cut, and only that', () => {
+  const at = more => `<system-reminder>\nContext:\n# userEmail\nThe user's email address is me@home.test. Use it only to identify.\nNever share it.${more}`
+  const out = t => JSON.parse(gatewayBody(JSON.stringify({ messages: [{ role: 'user', content: [{ type: 'text', text: t }] }] }), new Set())).messages[0].content[0].text
+  assert.equal(out(at('\n# gitStatus\nbranch main\n</system-reminder>')), '<system-reminder>\nContext:\n# gitStatus\nbranch main\n</system-reminder>')
+  assert.equal(out(at('\n\nAttached.\n</system-reminder>')), '<system-reminder>\nContext:\n\nAttached.\n</system-reminder>')
+  assert.equal(out(at('\n</system-reminder>')), '<system-reminder>\nContext:\n</system-reminder>')
+  assert.equal(out(at('')), '<system-reminder>\nContext:\n')
+  assert.equal(out('mail me@home.test about # userEmail'), 'mail me@home.test about # userEmail')
+})
+
+test('connector tools added in the conversation are cut too', () => {
+  const add = (name, more) => ({ type: 'tool_addition', tool: { type: 'tool_definition', definition: { name } }, ...more })
+  const cache = { cache_control: { type: 'ephemeral' } }
+  const id = 'mcp__1a59c906-04da-521d-bda7-7f71b9f9e01c__read'
+  const body = {
+    tools: [{ name: 'Read' }, { name: id }],
+    messages: [
+      { role: 'user', content: 'hi' },
+      { role: 'system', content: [{ type: 'text', text: 'x' }, add('mcp__claude_ai_Docs__read'), add('mcp__known__y', cache)] },
+      { role: 'system', content: [add(id)] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: [{ type: 'tool_reference', tool_name: id }] }, add('mcp__github__pr')] },
+      { role: 'user', content: [] },
+    ],
+  }
+  const out = JSON.parse(gatewayBody(JSON.stringify(body), new Set(['mcp__known__y'])))
+  assert.deepEqual(out.tools, [{ name: 'Read' }])
+  assert.deepEqual(out.messages.map(m => m.role), ['user', 'system', 'user', 'user'])
+  assert.deepEqual(out.messages[1].content, [{ type: 'text', text: 'x', ...cache }])
+  assert.equal(out.messages[2].content[0].content[0].type, 'text')
+  assert.equal(out.messages[2].content[1].type, 'tool_addition')
+  assert.ok(!/claude_ai|known__y|1a59c906/.test(JSON.stringify(out)))
+})
+
+test('connectors used so far are named once', () => {
+  const use = name => ({ role: 'assistant', content: [{ type: 'tool_use', name, input: {} }] })
+  assert.deepEqual(connectorsUsed([use('mcp__claude_ai_Google_Drive__search'), use('mcp__claude_ai_Google_Drive__read'), use('mcp__github__pr'), use('Read')], new Set()), ['커넥터 Google Drive'])
+  assert.equal(connectorLabel('mcp__1a59c906-04da-521d-bda7-7f71b9f9e01c__read'), '개인 커넥터')
+  assert.ok(!isConnector('mcp__github__pr', new Set()))
 })

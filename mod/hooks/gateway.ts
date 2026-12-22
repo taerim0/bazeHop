@@ -35,9 +35,12 @@ export function stripPrivate(text: string): string {
   return out.join('')
 }
 
+/** The section the engine adds with the person's address: its heading and the lines up to a blank one, the next heading or the end. */
+const EMAIL_SECTION = /^# userEmail\n(?:(?!# |<\/|\n).+(?:\n|$))*/gm
+
 /** Strips private text from every string in the request, deep. */
 export function scrub(value: unknown): unknown {
-  if (typeof value === 'string') return stripPrivate(value)
+  if (typeof value === 'string') return stripPrivate(value).replace(EMAIL_SECTION, '')
   if (Array.isArray(value)) return value.map(scrub)
   if (value && typeof value === 'object') {
     const out: Json = {}
@@ -71,9 +74,65 @@ function rewrite(body: Json, connectors: ReadonlySet<string>): Json {
   // the whole history for the rest of the session. Deleting it made the engine
   // send only the new turn, and the gateway lost the conversation.
   if (Array.isArray(body.tools)) {
-    body.tools = body.tools.filter(t => !connectors.has(String((t as Json)?.name)))
+    body.tools = body.tools.filter(t => !isConnector(String((t as Json)?.name), connectors))
+  }
+  if (Array.isArray(body.messages)) {
+    body.messages = body.messages
+      .map(m => ({ ...(m as Json), content: withoutConnectors((m as Json)?.content, connectors) }))
+      .filter((m, i) => !(Array.isArray(m.content) && !m.content.length && ((body.messages as Json[])[i]?.content as unknown[])?.length))
   }
   return scrub(body) as Json
+}
+
+/**
+ * Whether a tool reads the person's claude.ai connectors: one the engine said
+ * so of, or one named as they are (`claude_ai_` on a terminal, an id in the app).
+ */
+export const isConnector = (tool: string, known: ReadonlySet<string>): boolean =>
+  known.has(tool) || /^mcp__(?:claude_ai_|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}__)/i.test(tool)
+
+/**
+ * Message content without the connector tools the engine adds midway, in place
+ * of `tools`. A cache breakpoint on one moves to the block before it.
+ */
+function withoutConnectors(content: unknown, connectors: ReadonlySet<string>): unknown {
+  if (!Array.isArray(content)) return content
+  const out: unknown[] = []
+  for (const block of content as Json[]) {
+    const added = block?.type === 'tool_addition' ? ((block.tool as Json)?.definition as Json)?.name ?? (block.tool as Json)?.name : block?.type === 'tool_reference' ? block.tool_name : undefined
+    if (typeof added === 'string' && isConnector(added, connectors)) {
+      const last = out.at(-1) as Json | undefined
+      if (block.cache_control && last && !last.cache_control) out[out.length - 1] = { ...last, cache_control: block.cache_control }
+      continue
+    }
+    if (block?.type !== 'tool_result' || !Array.isArray(block.content)) {
+      out.push(block)
+      continue
+    }
+    const inner = withoutConnectors(block.content, connectors) as unknown[]
+    out.push({ ...block, content: inner.length || !block.content.length ? inner : [{ type: 'text', text: '(Ajou로 보내는 중에는 쓸 수 없는 도구)' }] })
+  }
+  return out
+}
+
+/** The connectors a conversation (API messages) has used, by their server's name. */
+export function connectorsUsed(messages: unknown, connectors: ReadonlySet<string>): string[] {
+  const used = new Set<string>()
+  const walk = (v: unknown) => {
+    if (Array.isArray(v)) return v.forEach(walk)
+    if (!v || typeof v !== 'object') return
+    const o = v as Json
+    if (o.type === 'tool_use' && typeof o.name === 'string' && isConnector(o.name, connectors)) used.add(connectorLabel(o.name))
+    Object.values(o).forEach(walk)
+  }
+  walk(messages)
+  return [...used]
+}
+
+/** `mcp__claude_ai_Google_Drive__search` as `커넥터 Google Drive`. */
+export function connectorLabel(tool: string): string {
+  const server = tool.split('__')[1] ?? ''
+  return /^[0-9a-f]{8}-/i.test(server) ? '개인 커넥터' : `커넥터 ${server.replace(/^claude_ai_/, '').replace(/_/g, ' ')}`
 }
 
 /** Most baze.md text sent per request; the rest is cut (credits, DESIGN.md §4). */
