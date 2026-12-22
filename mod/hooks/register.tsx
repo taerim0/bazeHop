@@ -3,6 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import { bazeRules, gatewayBody, gatewayHeaders, scrub } from './gateway'
 import { blockedInHistory, blockedTool, parseRules, type Rule } from './guard'
+import { agentOf, DEFAULT_MODE, goesToAjou, GUIDE, GUIDE_END, guideChange, mainStaysPersonal, MODES, parseMode, startsClean, type Mode } from './mode'
 import { daysToReset, isWide, MONTHLY, percentLeft, perDay, RING, ringSvg } from './view'
 import type { Route, RulesInfo, Switch } from '../types'
 
@@ -25,7 +26,8 @@ const balance = atom({ plugin: 'bazehop', key: 'balance' } as const, null as num
 const connectorTools = atom({ plugin: 'bazehop', key: 'connectorTools' } as const, [] as string[])
 const switches = atom({ plugin: 'bazehop', key: 'switches' } as const, [] as Switch[])
 const rules = atom({ plugin: 'bazehop', key: 'rules' } as const, null as RulesInfo | null)
-/** Blocked paths an ON press found in the conversation, awaiting the pane's answer. */
+const mode = atom({ plugin: 'bazehop', key: 'mode' } as const, DEFAULT_MODE as Mode)
+/** Blocked paths an ON press or a mode change found in the conversation, awaiting the pane's answer. */
 const confirm = atom({ plugin: 'bazehop', key: 'confirm' } as const, null as string[] | null)
 
 type Cred = { key: string; host: string }
@@ -111,25 +113,33 @@ async function loadRules($: $): Promise<string | undefined> {
 }
 
 const fmt = (n: number) => Math.round(n).toLocaleString('en-US')
-const MODE = 'Ajou 먼저 → 소진 시 개인'
+const MODE_KEY = 'mode'
 const PANE = 'bazehop'
 const LOGIN = '`npx @mindlogic-ai/baze login`'
+
+/**
+ * Agents started clean under this ON while main stays personal: the ones that go to Ajou.
+ * In memory, not in `$.state`: a hook reads the state as it stood when its event
+ * was raised, and an agent's first request is raised before a write from its
+ * spawn lands. A reload empties it, and those agents go on personal.
+ */
+let cleanAgents = new Set<string>()
 
 let poll: { cancel: () => void } | undefined
 
 /** Where requests go now, in words. */
-function whereText(on_: boolean, r: Route): string {
+function whereText(on_: boolean, r: Route, m: Mode): string {
   if (!on_) return 'OFF · 개인 계정'
-  if (r.kind === 'ajou') return 'ON · Ajou'
+  if (r.kind === 'ajou') return mainStaysPersonal(m) ? 'ON · 서브에이전트만 Ajou' : 'ON · Ajou'
   if (r.kind === 'exhausted') return 'ON · 개인 (Ajou 소진)'
   if (r.kind === 'no-key') return 'ON · 개인 (Ajou 키 없음)'
   return `ON · 개인 (Ajou 키 오류 ${r.status})`
 }
 
 /** The pane's headline. */
-function headline(on_: boolean, r: Route): string {
+function headline(on_: boolean, r: Route, m: Mode): string {
   if (!on_) return '개인 계정 사용 중'
-  if (r.kind === 'ajou') return 'Ajou로 보내는 중'
+  if (r.kind === 'ajou') return mainStaysPersonal(m) ? '서브에이전트만 Ajou로 보내는 중' : 'Ajou로 보내는 중'
   if (r.kind === 'exhausted') return '개인으로 전환됨 · Ajou 소진'
   if (r.kind === 'no-key') return '개인으로 전환됨 · Ajou 키 없음'
   return `개인으로 전환됨 · Ajou 키 오류 ${r.status}`
@@ -180,31 +190,67 @@ function startPoll($: $) {
 /**
  * Turns bhop on; the message to show, or why it stayed off. When the
  * conversation already holds a blocked path it stays off and leaves the
- * question in `confirm` for the pane, unless `force`.
+ * question in `confirm` for the pane, unless `force`. Where main
+ * stays personal the conversation does not go to Ajou, so there is nothing to ask.
  */
 async function turnOn($: $, force = false): Promise<string> {
   if (!(await loadCred($))) return `bhop: Ajou 키가 없습니다. 먼저 ${LOGIN}을 실행해 주십시오.`
-  const hits = force ? [] : await blockedSoFar($)
+  const m = await read($, mode)
+  const hits = force || mainStaysPersonal(m) ? [] : await blockedSoFar($)
   if (hits.length) {
     await update($, confirm, () => hits)
     return `bhop: 아직 켜지 않았습니다. 이 대화에 차단 경로(${hits.join(', ')})의 내용이 있어, 켜면 그 내용도 Ajou로 전송됩니다. bhop 패널에서 확인하거나 /bhop on force를 입력해 주십시오.`
   }
   await update($, confirm, () => null)
+  if (!(await read($, isOn))) cleanAgents = new Set()
   await update($, isOn, () => true)
   await update($, route, () => ({ kind: 'ajou' }) as Route)
-  await logSwitch($, 'ON → Ajou')
+  await logSwitch($, mainStaysPersonal(m) ? 'ON → 서브에이전트만 Ajou' : 'ON → Ajou')
   startPoll($)
   await Promise.all([refreshBalance($), refreshRules($)])
+  if (mainStaysPersonal(m)) return 'bhop ON: 지금부터 시작하는 서브에이전트의 요청만 Ajou 크레딧으로 보냅니다. 메인 대화는 개인 계정을 사용합니다.'
   return 'bhop ON: 이 세션의 모델 요청을 Ajou 크레딧으로 보냅니다. 소진되면 개인 계정으로 넘어갑니다. 이미 대화에 있는 내용도 Ajou로 전송됩니다.'
 }
 
 async function turnOff($: $): Promise<string> {
   await update($, confirm, () => null)
   await update($, isOn, () => false)
+  cleanAgents = new Set()
   await logSwitch($, 'OFF → 개인')
   poll?.cancel()
   poll = undefined
   return 'bhop OFF: 개인 계정만 사용합니다.'
+}
+
+/**
+ * Changes the mode, for later sessions too; the message to show. While on, a
+ * change to `ajou-first` starts sending the main conversation, so it asks what
+ * `turnOn` asks, and the old mode stays until the pane's answer.
+ */
+async function setMode($: $, to: Mode, force = false): Promise<string> {
+  const { label, about } = MODES.find(m => m.value === to)!
+  const from = await read($, mode)
+  const on_ = await read($, isOn)
+  if (on_ && from !== to && to === 'ajou-first' && !force) {
+    const hits = await blockedSoFar($)
+    if (hits.length) {
+      await update($, confirm, () => hits)
+      return `bhop: 모드를 아직 바꾸지 않았습니다. 이 대화에 차단 경로(${hits.join(', ')})의 내용이 있어, 바꾸면 그 내용도 Ajou로 전송됩니다. bhop 패널에서 확인해 주십시오.`
+    }
+  }
+  await update($, confirm, () => null)
+  if (from !== to) {
+    // Between the two subagent modes the same agents keep going to Ajou.
+    if (mainStaysPersonal(from) !== mainStaysPersonal(to)) cleanAgents = new Set()
+    await update($, mode, () => to)
+    if (on_) await logSwitch($, `모드 → ${label}`)
+  }
+  try {
+    await $.store.set(MODE_KEY, to)
+  } catch {
+    return `bhop 모드: ${label}. ${about} 저장하지 못해 이 세션에만 적용됩니다.`
+  }
+  return `bhop 모드: ${label}. ${about}`
 }
 
 /** A button's press: switch, and say so in one short toast. */
@@ -224,11 +270,24 @@ async function togglePower($: $) {
 async function answerConfirm($: $, yes: boolean) {
   if (!yes) {
     await update($, confirm, () => null)
-    $.ui.toast('bhop: 켜지 않았습니다.')
+    $.ui.toast((await read($, isOn)) ? 'bhop: 모드를 바꾸지 않았습니다.' : 'bhop: 켜지 않았습니다.')
+    return
+  }
+  // Already on: the question came from a change to `ajou-first`.
+  if (await read($, isOn)) {
+    $.ui.toast(await setMode($, 'ajou-first', true))
     return
   }
   const said = await turnOn($, true)
   $.ui.toast((await read($, isOn)) ? 'bhop ON → Ajou' : said)
+}
+
+/** The pane's mode picker. */
+async function pickMode($: $, value: string) {
+  const to = parseMode(value)
+  if (!to || to === (await read($, mode))) return
+  const said = await setMode($, to)
+  if (!(await read($, confirm))) $.ui.toast(said)
 }
 
 async function openPane($: $) {
@@ -236,16 +295,39 @@ async function openPane($: $) {
   await $.ui.open({ id: PANE, title: 'bazehop' })
 }
 
+/** Whether bhop is on for subagents only. */
+async function sendsSubagents($: $): Promise<boolean> {
+  return (await read($, isOn)) && mainStaysPersonal(await read($, mode))
+}
+
+/**
+ * Tells the main conversation to use subagents, or that it no longer should. A
+ * row at the end leaves what was sent before, and its cache, as they are. What
+ * was told is read from the messages the model gets, so a compaction that drops
+ * the row brings it again.
+ */
+async function tellGuide($: $): Promise<void> {
+  const wanted = (await read($, isOn)) && (await read($, mode)) === 'subagents-auto' && (await read($, route)).kind === 'ajou'
+  const change = guideChange(wanted, await $.session.messages({ as: 'api' }))
+  if (change) await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: change }] } })
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'bhop',
-      description: 'bazehop: Ajou 크레딧을 먼저 사용합니다 (on | off | status | panel)',
-      argumentHint: 'on | off | status | panel',
+      description: 'bazehop: Ajou 크레딧을 먼저 사용합니다 (on | off | mode | status | panel)',
+      argumentHint: 'on | off | mode ajou-first|subagents|subagents-auto | status | panel',
     })
     $.ui.status(undefined) // the footer item replaced the status line
     const started = await next(e)
     void refreshRules($)
+    // While on, the session keeps its own mode: another session may have saved
+    // one that sends the main conversation, which this one never agreed to.
+    if (!(await read($, isOn))) {
+      const saved = parseMode(await $.store.get(MODE_KEY).catch(() => undefined))
+      if (saved) await update($, mode, () => saved)
+    }
     if (await read($, isOn)) {
       startPoll($)
       void refreshBalance($)
@@ -265,14 +347,21 @@ export const register: Register = on => {
       await openPane($)
       return { text: 'bhop 패널을 열었습니다.' }
     }
+    if (arg === 'mode' || arg.startsWith('mode ')) {
+      const to = parseMode(arg.slice('mode '.length).trim())
+      if (!to) return { text: `사용법: /bhop mode ${MODES.map(m => m.value).join(' | ')}` }
+      const text = await setMode($, to)
+      if (await read($, confirm)) await openPane($)
+      return { text }
+    }
     if (arg === '' || arg === 'status') {
       if (await read($, isOn)) await refreshBalance($)
       const info = await refreshRules($)
       const b = await read($, balance)
-      const where = whereText(await read($, isOn), await read($, route))
+      const where = whereText(await read($, isOn), await read($, route), await read($, mode))
       return { text: `bhop ${where}${b === null ? '' : ` · Ajou 잔액 ${fmt(b)}`}\nbaze.md: ${rulesText(info)} (${info.common ?? '?'})` }
     }
-    return { text: '사용법: /bhop on | off | status | panel' }
+    return { text: '사용법: /bhop on | off | mode | status | panel' }
   })
 
   // One item in the footer under the prompt, beside the engine's own labels;
@@ -299,11 +388,12 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Button, Text } = $.ui.resolve(e)
+    const { Box, Button, Select, Text } = $.ui.resolve(e)
     // Every surface but the terminal draws Svg.
     const Svg = e.surface === 'terminal' ? undefined : $.ui.resolve(e).Svg
     const on_ = await read($, isOn)
     const r = await read($, route)
+    const m = await read($, mode)
     const b = await read($, balance)
     const info = await read($, rules)
     const log = await read($, switches)
@@ -382,7 +472,13 @@ export const register: Register = on => {
     const details = (
       <Box flexDirection="column">
         <Text size="caption" dimColor>모드</Text>
-        <Text>{MODE}</Text>
+        <Select
+          key="mode"
+          options={MODES.map(({ value, label }) => ({ value, label }))}
+          value={m}
+          onSelect={value => pickMode($, value)}
+        />
+        <Text size="caption" dimColor>{MODES.find(x => x.value === m)?.about}</Text>
         {info && !info.hasCommon && !info.hasProject && (
           <Box marginTop={1}>
             <Text size="caption" color="warning">baze.md가 없어 Ajou 요청이 규칙 없이 전송됩니다.</Text>
@@ -412,19 +508,19 @@ export const register: Register = on => {
       <Box flexDirection="column">
         {ask && (
           <Box flexDirection="column" marginBottom={1}>
-            <Text bold>⚠ 켜기 전에 확인해 주십시오</Text>
+            <Text bold>⚠ {on_ ? '모드를 바꾸기' : '켜기'} 전에 확인해 주십시오</Text>
             <Text>이 대화에 차단 경로({ask.join(', ')})의 내용이 있습니다.</Text>
-            <Text>켜면 지금까지의 대화 전체가 Ajou 게이트웨이로 전송됩니다.</Text>
+            <Text>{on_ ? '바꾸면' : '켜면'} 지금까지의 대화 전체가 Ajou 게이트웨이로 전송됩니다.</Text>
             <Box marginTop={1}>
-              <Button key="no" variant="primary" label="켜지 않기" onPress={() => answerConfirm($, false)} />
+              <Button key="no" variant="primary" label={on_ ? '바꾸지 않기' : '켜지 않기'} onPress={() => answerConfirm($, false)} />
               <Text> </Text>
-              <Button key="yes" label="그래도 켜기" onPress={() => answerConfirm($, true)} />
+              <Button key="yes" label={on_ ? '그래도 바꾸기' : '그래도 켜기'} onPress={() => answerConfirm($, true)} />
             </Box>
           </Box>
         )}
         <Box flexDirection="row" justifyContent="space-between" alignItems="center">
           <Text weight="semibold">
-            <Text color={color}>{dot}</Text> {headline(on_, r)}
+            <Text color={color}>{dot}</Text> {headline(on_, r, m)}
           </Text>
           {wide && power}
         </Box>
@@ -437,15 +533,38 @@ export const register: Register = on => {
   })
 
   // While requests go to Ajou, a tool call may not touch a blocked path: what
-  // it read would go to the gateway with the next request (DESIGN.md §4).
+  // it read would go to the gateway with the next request (DESIGN.md §4). A
+  // clean subagent keeps to it on the personal account too: its requests may
+  // go to Ajou again once the balance is back.
   on('tool.call', async ($, e, next) => {
-    if (!(await read($, isOn)) || (await read($, route)).kind !== 'ajou') return next(e)
+    if (!(await read($, isOn))) return next(e)
+    const m = await read($, mode)
+    if (m === 'ajou-first' && (await read($, route)).kind !== 'ajou') return next(e)
+    if (!goesToAjou(m, e.agentId, cleanAgents)) return next(e)
     const hit = blockedTool(e.tool, e as unknown as Record<string, unknown>, await loadBlock($))
     if (!hit) return next(e)
     await logSwitch($, `차단: ${e.tool} (${hit})`)
     return {
       deny: `bhop: Ajou로 보내는 중에는 차단 경로(${hit})를 다루지 않습니다. 필요하면 사용자에게 /bhop off 후 다시 요청해 달라고 안내해 주십시오.`,
     }
+  })
+
+  // At `turn.start` the turn's first request is already made: a row added there
+  // goes with the one after.
+  on('prompt.submit', async ($, e, next) => {
+    await tellGuide($)
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  // Where main stays personal, note each agent that starts with a context of its own; only
+  // these go to Ajou (mode.ts).
+  on('agent.spawn', async ($, e, next) => {
+    const agents = cleanAgents
+    const covered = startsClean(e) && (await sendsSubagents($))
+    const started = await next(e)
+    // Turned off or changed meanwhile, `cleanAgents` is another set by now.
+    if (covered && started.agentId) agents.add(started.agentId)
+    return started
   })
 
   // Record which tools come from claude.ai connectors, so a routed request
@@ -469,6 +588,8 @@ export const register: Register = on => {
     if (url.pathname !== '/v1/messages') return next(e)
     if (!(await read($, isOn))) return next(e)
     if ((await read($, route)).kind !== 'ajou') return next(e)
+    const agent = agentOf(e.init?.headers as Record<string, string> | undefined)
+    if (!goesToAjou(await read($, mode), agent, cleanAgents)) return next(e)
 
     const cred = await loadCred($)
     if (!cred) {
