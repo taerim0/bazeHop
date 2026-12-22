@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import { bazeRules, connectorLabel, connectorsUsed, gatewayBody, gatewayHeaders, isConnector, scrub } from './gateway'
 import { blockedBy, blockedInHistory, blockedTool, type Block, grepGlob, parseRules, PATH_KEYS, resolvePath } from './guard'
-import { findModel, modelName, parseModelId, parseModels, priceText, takesPick, type Model } from './models'
+import { costText, findModel, firstCost, type FirstCost, modelName, parseModelId, parseModels, priceText, takesPick, type Model } from './models'
 import { agentOf, DEFAULT_MODE, goesToAjou, GUIDE, GUIDE_END, guideChange, mainStaysPersonal, MODES, parseMode, READER, READER_TYPE, startsClean, type Mode } from './mode'
 import {
   AT_ONCE,
@@ -55,13 +55,16 @@ const connectorTools = atom({ plugin: 'bazehop', key: 'connectorTools' } as cons
 const switches = atom({ plugin: 'bazehop', key: 'switches' } as const, [] as Switch[])
 const rules = atom({ plugin: 'bazehop', key: 'rules' } as const, null as RulesInfo | null)
 const mode = atom({ plugin: 'bazehop', key: 'mode' } as const, DEFAULT_MODE as Mode)
-/** Blocked paths an ON press or a mode change found in the conversation, awaiting the pane's answer. */
+/** Blocked paths an ON press or a mode change found in the conversation, maybe none beside `confirmCost`, awaiting the pane's answer. */
 const confirm = atom({ plugin: 'bazehop', key: 'confirm' } as const, null as string[] | null)
 
 /** The model for subagents that name none; null leaves it to the engine. */
 const pickedModel = atom({ plugin: 'bazehop', key: 'subagentModel' } as const, null as string | null)
 /** What Ajou serves to Claude Code, once asked. */
 const models = atom({ plugin: 'bazehop', key: 'models' } as const, [] as Model[])
+
+/** With `confirm`: what the first request takes, where that is much. */
+const confirmCost = atom({ plugin: 'bazehop', key: 'confirmCost' } as const, null as FirstCost | null)
 
 /** `/bhop scan` as the pane shows it; the run itself is in memory. */
 const scan = atom({ plugin: 'bazehop', key: 'scan' } as const, null as ScanView | null)
@@ -311,11 +314,11 @@ async function refreshBalance($: $) {
     const r = await read($, route)
     if (r.kind === 'exhausted' && left >= RESUME_AT) {
       // Blocked paths were free to use meanwhile, so ask as `turnOn` does.
-      const hits = mainStaysPersonal(await read($, mode)) ? [] : await blockedSoFar($)
-      if (hits.length) {
+      const why = mainStaysPersonal(await read($, mode)) ? undefined : await whyAsk($)
+      if (why) {
         await turnOff($)
-        await update($, confirm, () => hits)
-        $.ui.toast(`bhop: Ajou 잔액이 ${fmt(left)}로 회복됐지만, 이 대화에 차단 경로(${hits.join(', ')})의 내용이 있어 꺼 두었습니다. bhop 패널에서 확인해 주십시오.`)
+        await ask($, why)
+        $.ui.toast(`bhop: Ajou 잔액이 ${fmt(left)}로 회복됐지만 꺼 두었습니다. ${whyText(why)} bhop 패널에서 확인해 주십시오.`)
         return
       }
       await update($, route, () => ({ kind: 'ajou' }) as Route)
@@ -326,6 +329,33 @@ async function refreshBalance($: $) {
     // offline: keep the last figure
   }
 }
+
+type Why = { hits: string[]; cost: FirstCost | null }
+
+/** What to ask about before the main conversation goes to Ajou, if anything. */
+async function whyAsk($: $): Promise<Why | undefined> {
+  const [hits, cost] = await Promise.all([blockedSoFar($), costNow($)])
+  return hits.length || cost ? { hits, cost } : undefined
+}
+
+/** The first request's cost, where it is much. An engine that does not tell the size asks nothing. */
+async function costNow($: $): Promise<FirstCost | null> {
+  try {
+    const [usage, model] = await Promise.all([$.session.usage(), $.session.model(), refreshModels($)])
+    return firstCost(usage.context.tokens, findModel(model.replace(/\[.*\]$/, ''), await read($, models)))
+  } catch {
+    return null
+  }
+}
+
+/** Leaves the question for the pane. */
+async function ask($: $, why: Why): Promise<void> {
+  await update($, confirmCost, () => why.cost)
+  await update($, confirm, () => why.hits)
+}
+
+const hitsText = (hits: string[]) => `이 대화에 차단 경로(${hits.join(', ')})의 내용이 있습니다.`
+const whyText = (why: Why) => [why.hits.length ? hitsText(why.hits) : '', why.cost ? costText(why.cost) : ''].filter(Boolean).join(' ')
 
 /** Asks Ajou for its models, once a session; `again` asks anew. */
 async function refreshModels($: $, again = false): Promise<void> {
@@ -394,10 +424,11 @@ function startPoll($: $) {
 async function turnOn($: $, force = false): Promise<string> {
   if (!(await loadCred($))) return `bhop: Ajou 키가 없습니다. 먼저 ${LOGIN}을 실행해 주십시오.`
   const m = await read($, mode)
-  const hits = force || mainStaysPersonal(m) ? [] : await blockedSoFar($)
-  if (hits.length) {
-    await update($, confirm, () => hits)
-    return `bhop: 아직 켜지 않았습니다. 이 대화에 차단 경로(${hits.join(', ')})의 내용이 있어, 켜면 그 내용도 Ajou로 전송됩니다. bhop 패널에서 확인하거나 /bhop on force를 입력해 주십시오.`
+  const isSent = (await read($, isOn)) && (await read($, route)).kind === 'ajou'
+  const why = force || mainStaysPersonal(m) || isSent ? undefined : await whyAsk($)
+  if (why) {
+    await ask($, why)
+    return `bhop: 아직 켜지 않았습니다. ${whyText(why)} 켜면 지금까지의 대화 전체가 Ajou로 전송됩니다. bhop 패널에서 확인하거나 /bhop on force를 입력해 주십시오.`
   }
   await update($, confirm, () => null)
   touched.clear()
@@ -432,10 +463,10 @@ async function setMode($: $, to: Mode, force = false): Promise<string> {
   const from = await read($, mode)
   const on_ = await read($, isOn)
   if (on_ && from !== to && to === 'ajou-first' && !force) {
-    const hits = await blockedSoFar($)
-    if (hits.length) {
-      await update($, confirm, () => hits)
-      return `bhop: 모드를 아직 바꾸지 않았습니다. 이 대화에 차단 경로(${hits.join(', ')})의 내용이 있어, 바꾸면 그 내용도 Ajou로 전송됩니다. bhop 패널에서 확인해 주십시오.`
+    const why = await whyAsk($)
+    if (why) {
+      await ask($, why)
+      return `bhop: 모드를 아직 바꾸지 않았습니다. ${whyText(why)} 바꾸면 지금까지의 대화 전체가 Ajou로 전송됩니다. bhop 패널에서 확인해 주십시오.`
     }
   }
   await update($, confirm, () => null)
@@ -852,7 +883,8 @@ export const register: Register = on => {
     const picked = await read($, pickedModel)
     const list = await read($, models)
     const pickedRow = list.find(x => x.id === picked)
-    const ask = await read($, confirm)
+    const asked = await read($, confirm)
+    const cost = await read($, confirmCost)
     const s = await read($, scan)
     const now = await $.clock.now()
     const days = daysToReset(now)
@@ -986,10 +1018,12 @@ export const register: Register = on => {
     )
     return (
       <Box flexDirection="column">
-        {ask && (
+        {asked && (
           <Box flexDirection="column" marginBottom={1}>
             <Text bold>⚠ {on_ ? '모드를 바꾸기' : '켜기'} 전에 확인해 주십시오</Text>
-            <Text>이 대화에 차단 경로({ask.join(', ')})의 내용이 있습니다.</Text>
+            {asked.length > 0 && <Text>{hitsText(asked)}</Text>}
+            {cost && <Text color="warning">{costText(cost)}{b === null ? '' : ` (남은 ${fmt(b)})`}</Text>}
+            {cost && <Text size="caption" dimColor>새 대화에서 켜거나 서브에이전트만 보내는 모드를 쓰면 적게 듭니다.</Text>}
             <Text>{on_ ? '바꾸면' : '켜면'} 지금까지의 대화 전체가 Ajou 게이트웨이로 전송됩니다.</Text>
             <Box marginTop={1}>
               <Button key="no" variant="primary" label={on_ ? '바꾸지 않기' : '켜지 않기'} onPress={() => answerConfirm($, false)} />

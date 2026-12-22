@@ -2,7 +2,7 @@
 // test it (mod/test/models.unit.mjs).
 
 /** A model Ajou serves to Claude Code; prices are credits per 1,000 tokens. */
-export type Model = { id: string; name: string; input: number | null; output: number | null }
+export type Model = { id: string; name: string; input: number | null; output: number | null; cacheWrite: number | null; cacheWrite1h: number | null }
 
 const ID = /^claude-[a-z0-9.-]{1,80}$/i
 
@@ -26,7 +26,7 @@ export function parseModels(text: string): Model[] {
   const rows = data.flatMap((m): (Model & { created: number })[] => {
     const id = parseModelId(m?.id)
     if (!id || m.type !== 'llm' || !Array.isArray(m.endpoints) || !m.endpoints.some((e: unknown) => String(e).includes('/gateway/claude/'))) return []
-    return [{ id, name: modelName(id), input: price(m.pricing?.input), output: price(m.pricing?.output), created: Number(m.created) || 0 }]
+    return [{ id, name: modelName(id), input: price(m.pricing?.input), output: price(m.pricing?.output), cacheWrite: price(m.pricing?.cache_write), cacheWrite1h: price(m.pricing?.cache_write_1h), created: Number(m.created) || 0 }]
   })
   rows.sort((a, b) => (a.output ?? Infinity) - (b.output ?? Infinity) || b.created - a.created || (a.id < b.id ? -1 : 1))
   return rows.map(({ created: _, ...m }) => m)
@@ -39,6 +39,34 @@ export const priceText = (m: Model): string => (m.input === null || m.output ===
 export function findModel(typed: string, models: readonly Model[]): Model | undefined {
   const key = (s: string) => s.toLowerCase().replace(/^claude-/, '').replace(/-\d{8}$/, '').replace(/[\s.]+/g, '-')
   return models.find(m => m.id.toLowerCase() === typed.toLowerCase()) ?? models.find(m => key(m.id) === key(typed))
+}
+
+/** What sending a conversation to Ajou for the first time takes; no credits where the model's price is not known. */
+export type FirstCost = { tokens: number; low: number | null; high: number | null }
+
+/** Credits from which a first request is asked about: 5% of a month's. */
+export const COST_ASK = 400
+/** The same where the price is not known, in tokens. */
+export const TOKENS_ASK = 100_000
+
+/**
+ * The first request's cost where it is worth asking about. None of the
+ * conversation is cached at Ajou yet, so all of it is written to the cache, at
+ * the short or the long rate (a real 320,000 tokens took 2,105, between the two).
+ */
+export function firstCost(tokens: number | undefined, model: Model | undefined): FirstCost | null {
+  if (!tokens) return null
+  if (!model || model.input === null) return tokens >= TOKENS_ASK ? { tokens, low: null, high: null } : null
+  const at = (rate: number) => Math.ceil((tokens / 1000) * rate)
+  const high = at(model.cacheWrite1h ?? model.input * 2)
+  return high >= COST_ASK ? { tokens, low: at(model.cacheWrite ?? model.input * 1.25), high } : null
+}
+
+/** A first cost in the pane's words. */
+export function costText(c: FirstCost): string {
+  const n = (v: number) => v.toLocaleString('en-US')
+  const size = `대화가 깁니다(약 ${c.tokens >= 10_000 ? `${n(Math.round(c.tokens / 10_000))}만` : n(c.tokens)} 토큰).`
+  return c.low === null || c.high === null ? `${size} 첫 요청에 크레딧이 많이 들 수 있습니다.` : `${size} 첫 요청에 약 ${n(c.low)}~${n(c.high)}크레딧이 듭니다.`
 }
 
 type Spawn = { subagentType: string; model?: string; provider?: { plugin?: string } }
