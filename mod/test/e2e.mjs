@@ -4,7 +4,7 @@
 //
 //   CLAUDE_BIN=<Claude Code 2.1.334+ binary> node mod/test/e2e.mjs
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -52,20 +52,21 @@ function server(name, answer) {
     req.on('end', () => {
       if (req.url.includes('/credits')) {
         res.writeHead(200, { 'content-type': 'application/json' })
-        return res.end(JSON.stringify({ total: { remaining: answer.balance ?? 5000 } }))
+        return res.end(JSON.stringify({ total: { remaining: (answer.recovers && log.length ? 5000 : answer.balance) ?? 5000 } }))
       }
       if (!req.url.includes('/messages') || req.url.includes('count_tokens')) {
         res.writeHead(200, { 'content-type': 'application/json' })
         return res.end('{"input_tokens":1,"data":[]}')
       }
       log.push({ url: req.url, headers: req.headers, body })
-      const status = answer.status ?? 200
+      const status = answer.recovers && log.length > 1 ? 200 : (answer.status ?? 200)
       if (status !== 200) {
         res.writeHead(status, { 'content-type': 'application/json' })
         return res.end(JSON.stringify({ detail: { code: status, message: `fake ${status}` } }))
       }
       const spawns = body.includes(MAIN_SECRET) && !answer.spawned ? answer.spawns : undefined
       if (spawns) answer.spawned = true
+      if (answer.mainReads && body.includes(MAIN_SECRET) && !body.includes('tool_result')) return sse(res, '', [{ file_path: answer.mainReads }], 'Read')
       if (body.includes(SCANNER_MARK) && answer.scanReads && !body.includes('tool_result')) return sse(res, '', answer.scanReads.map(file_path => ({ file_path })), 'Read')
       if (body.includes(SCANNER_MARK)) {
         // In auto mode the engine gives agents a tool to report with.
@@ -86,8 +87,14 @@ function server(name, answer) {
  */
 function run(prompts, env, files = {}, isDone = () => true, flags = [], last = undefined) {
   const cwd = mkdtempSync(join(tmpdir(), 'bhop-e2e-'))
+  // A folder link; Windows makes this kind without a right of its own.
+  if (files['has-link']) symlinkSync(secretDir, join(cwd, 'linked'), 'junction')
   writeFileSync(join(cwd, 'baze.md'), `- ${PROJECT_RULE}
 `)
+  if (files['has-baze-link']) {
+    rmSync(join(cwd, 'baze.md'), { force: true })
+    symlinkSync(join(secretDir, 'note.txt'), join(cwd, 'baze.md'))
+  }
   if (Object.keys(files).length) {
     for (const [path, text] of Object.entries(files)) {
       mkdirSync(dirname(join(cwd, path)), { recursive: true })
@@ -100,6 +107,7 @@ function run(prompts, env, files = {}, isDone = () => true, flags = [], last = u
   return new Promise(ok => {
     const child = spawn(BIN, ['--plugin-dir', MOD, '--model', 'claude-haiku-5-5', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', ...flags], { cwd, env })
     const results = []
+    const toasts = []
     let buf = ''
     const giveUpAt = Date.now() + 60_000
     let closeBy
@@ -131,6 +139,7 @@ function run(prompts, env, files = {}, isDone = () => true, flags = [], last = u
         buf = buf.slice(nl + 1)
         let m
         try { m = JSON.parse(l) } catch { continue }
+        if (m.subtype === 'ui_toast') toasts.push(m.text)
         if (m.type === 'result') {
           results.push(m.result)
           send()
@@ -142,7 +151,7 @@ function run(prompts, env, files = {}, isDone = () => true, flags = [], last = u
     const kill = setTimeout(() => child.kill(), 90_000)
     child.on('exit', code => {
       clearTimeout(kill)
-      ok({ code, results })
+      ok({ code, results, toasts })
     })
   })
 }
@@ -160,6 +169,10 @@ const check = (name, ok, extra = '') => checks.push({ name, ok, extra })
 const bhopDir = mkdtempSync(join(tmpdir(), 'bhop-e2e-home-'))
 writeFileSync(join(bhopDir, 'baze.md'), `- ${COMMON_RULE}
 `)
+// A blocked folder that projects of some scenarios link to.
+const secretDir = mkdtempSync(join(tmpdir(), 'bhop-e2e-secret-'))
+writeFileSync(join(secretDir, 'note.txt'), 'LINKED_SECRET\n')
+writeFileSync(join(bhopDir, 'blocked'), `${secretDir}\n`)
 
 async function scenario(label, gwAnswer, prompts, personalAnswer = {}, files = undefined, isDone = undefined, flags = [], last = undefined) {
   // A config folder of its own: the saved mode must not reach the person's.
@@ -325,6 +338,36 @@ for (const glob of [undefined, '.en*']) {
     check(`subagents: Grep of a folder leaves blocked files out${glob ? ` with glob ${glob}` : ''}`, hasNoGrep(r.gw) || (seen !== '' && !seen.includes('GREP_SECRET') && (glob || seen.includes('GREP_PLAIN'))), answers(r.gw))
   })
 }
+
+job(async () => {
+  const calls = { tool: 'Read', input: { file_path: 'linked/note.txt' } }
+  const agent = { description: 'probe', prompt: AGENT_TASK, subagent_type: 'general-purpose' }
+  const r = await scenario('link', { calls }, ['/bhop mode subagents', '/bhop on', MAIN_SECRET], { spawns: [agent] }, { 'has-link': 'x', 'a.js': 'x' }, (_, gw) => gw.some(q => q.body.includes('tool_result')))
+  check('a link into a blocked folder is not read', answers(r.gw).includes('차단 경로') && !r.gw.some(q => q.body.includes('LINKED_SECRET')), answers(r.gw))
+})
+job(async () => {
+  const r = await scenario('project link', { scanReads: ['linked/note.txt'], scanSays: '```json\n{"findings":[]}\n```' }, ['/bhop scan --yes', 'one', 'two'], {}, { 'has-link': 'x', 'a.js': 'x' }, (_, gw) => gw.length > 1)
+  check('scan: a link out of the project is not read', answers(r.gw).includes('차단 경로') && !r.gw.some(q => q.body.includes('LINKED_SECRET')), answers(r.gw))
+})
+// Windows lets only some accounts link a file.
+if (process.platform !== 'win32') {
+  job(async () => {
+    const r = await scenario('baze link', {}, ['/bhop on', 'one'], {}, { 'has-baze-link': 'x' })
+    check('a baze.md that links out of the project is not sent', r.gw.length > 0 && !r.gw.some(q => q.body.includes('LINKED_SECRET')) && r.toasts.some(t => t.includes('링크라 보내지')), JSON.stringify(r.toasts))
+  })
+}
+job(async () => {
+  const files = { 'a.js': 'PLAIN\n', '.env': 'AWAY_SECRET\n' }
+  const prompts = ['/bhop on', 'one', MAIN_SECRET, '/bhop status', 'after']
+  const [clean, held] = await Promise.all(['a.js', '.env'].map(mainReads => scenario('back', { status: 402, balance: 0, recovers: true }, prompts, { mainReads }, files)))
+  check('back in credit: goes to Ajou again', clean.gw.length > 1 && clean.results.at(-1) === 'FROM_ajou', JSON.stringify(clean.results))
+  check('back in credit: a blocked file read meanwhile keeps it off', held.gw.length === 1 && held.results.at(-1) === 'FROM_personal' && held.personal.some(q => q.body.includes('AWAY_SECRET')), JSON.stringify(held.results))
+  check('back in credit: the person is told why', held.toasts.some(t => t.includes('꺼 두었습니다')), JSON.stringify(held.toasts))
+})
+job(async () => {
+  const r = await scenario('unsafe', {}, ['/bhop on', `what is ${PRIVATE_LABEL}`, 'two'])
+  check('a request kept from Ajou goes to personal, and is told once', r.gw.length === 0 && r.personal.length > 1 && r.toasts.filter(t => t.includes('개인 지침 표시')).length === 1, JSON.stringify(r.toasts))
+})
 
 // 7. /bhop scan: scanners go to Ajou even while off, and nowhere else
 {

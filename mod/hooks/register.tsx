@@ -2,13 +2,14 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import { bazeRules, gatewayBody, gatewayHeaders, scrub } from './gateway'
-import { blockedBy, blockedInHistory, blockedTool, grepGlob, parseRules, type Rule } from './guard'
+import { blockedBy, blockedInHistory, blockedTool, type Block, grepGlob, parseRules, PATH_KEYS, resolvePath } from './guard'
 import { agentOf, DEFAULT_MODE, goesToAjou, GUIDE, GUIDE_END, guideChange, mainStaysPersonal, MODES, parseMode, READER, READER_TYPE, startsClean, type Mode } from './mode'
 import {
   AT_ONCE,
   candidates,
   estimate,
   groupPrompt,
+  isInside,
   type GroupResult,
   GROUPS_MAX,
   outsideRoot,
@@ -103,36 +104,89 @@ async function rulePaths($: $): Promise<RulePaths> {
 /** Which baze.md files are in use, kept for the pane and /bhop status. */
 async function refreshRules($: $): Promise<RulesInfo> {
   const p = await rulePaths($)
-  const info: RulesInfo = {
-    common: p.common ?? null,
-    hasCommon: Boolean((await readText($, p.common))?.trim()),
-    hasProject: Boolean((await readText($, p.project))?.trim()),
-  }
+  const [common, project] = await Promise.all([readRules($, p.common), readRules($, p.project, await $.session.root())])
+  const info: RulesInfo = { common: p.common ?? null, hasCommon: Boolean(common.text?.trim()), hasProject: Boolean(project.text?.trim()) }
+  if (common.isRefused || project.isRefused) $.ui.toast('bhop: baze.md가 차단 경로나 프로젝트 밖으로 이어지는 링크라 보내지 않습니다.')
   await update($, rules, () => info)
   return info
 }
 
 /** Blocked-path rules: the defaults and `~/.bhop/blocked` (DESIGN.md §4). */
-async function loadBlock($: $): Promise<Rule[]> {
+async function loadBlock($: $): Promise<Block> {
   const home = await homeDir($)
   const dir = (await $.env.get('BHOP_DIR')) ?? (home ? `${home}/.bhop` : undefined)
-  return parseRules(await readText($, dir && `${dir}/blocked`), home)
+  const extra = await readText($, dir && `${dir}/blocked`)
+  const root = await $.session.root()
+  const block = parseRules(extra, home, root)
+  // Where the home folder is itself a link, a resolved path names the other end.
+  const real = home && (await realPath($, home))
+  if (real && real !== home) block.rules.push(...parseRules(extra, real, root).rules.filter(r => 'prefix' in r))
+  return block
+}
+
+/**
+ * Where `path` leads once links are followed: undefined when nothing is there,
+ * null for a link this engine cannot follow (2.1.334 and 2.1.336 cannot).
+ */
+async function realPath($: $, path: string): Promise<string | null | undefined> {
+  const stat = await $.fs.stat(path, { resolve: true }).catch(() => $.fs.stat(path)).catch(() => undefined)
+  if (!stat) return undefined
+  if (stat.realPath !== undefined) return stat.realPath
+  if (stat.isLink) return null
+  // An engine that resolves nothing: look for a link among the folders above, up to the project's.
+  const root = resolvePath(await $.session.root(), {})
+  for (let up = path; ; ) {
+    const cut = Math.max(up.lastIndexOf('/'), up.lastIndexOf('\\'))
+    if (cut <= 0) return path
+    up = up.slice(0, cut)
+    const at = resolvePath(up, { root })
+    if (at === root || !at.startsWith(`${root}/`)) return path
+    if ((await $.fs.stat(up).catch(() => undefined))?.isLink) return null
+  }
+}
+
+/** Why a tool call may not run: the rule it runs into by name, or by a link. */
+async function whyBlocked($: $, tool: string, input: Record<string, unknown>, block: Block): Promise<string | undefined> {
+  const hit = blockedTool(tool, input, block)
+  if (hit) return hit
+  for (const key of PATH_KEYS) {
+    const path = input[key]
+    if (typeof path !== 'string' || !path) continue
+    const real = await realPath($, path)
+    if (real === null) return `어디로 이어지는지 모르는 링크 ${path}`
+    const led = real === undefined ? undefined : blockedBy(real, block)
+    if (led) return `${led}로 이어지는 링크`
+  }
+  return undefined
+}
+
+/**
+ * A baze.md's text. It goes out with every request, so a link to a blocked path
+ * is not read, nor is a project's that leads out of the project.
+ */
+async function readRules($: $, path: string | undefined, root?: string): Promise<{ text?: string; isRefused: boolean }> {
+  const real = path && (await realPath($, path))
+  if (real === undefined || real === '') return { isRefused: false }
+  const base = root === undefined ? undefined : ((await realPath($, root)) ?? root)
+  if (real === null || blockedBy(real, await loadBlock($)) || (base !== undefined && !isInside(real, base))) return { isRefused: true }
+  return { text: await readText($, path), isRefused: false }
 }
 
 /** Blocked paths the conversation so far already holds, as Ajou would see it. */
 async function blockedSoFar($: $): Promise<string[]> {
   try {
     const messages = await $.session.messages({ as: 'api' })
-    return blockedInHistory(scrub(messages), await loadBlock($))
+    return [...new Set([...blockedInHistory(scrub(messages), await loadBlock($)), ...touched])]
   } catch {
-    return []
+    return ['대화 기록을 확인하지 못함', ...touched]
   }
 }
 
 /** The baze.md text for this request, read fresh so edits apply at once. */
 async function loadRules($: $): Promise<string | undefined> {
   const p = await rulePaths($)
-  return bazeRules(await readText($, p.common), await readText($, p.project))
+  const [common, project] = await Promise.all([readRules($, p.common), readRules($, p.project, await $.session.root())])
+  return bazeRules(common.text, project.text)
 }
 
 const fmt = (n: number) => Math.round(n).toLocaleString('en-US')
@@ -147,6 +201,13 @@ const LOGIN = '`npx @mindlogic-ai/baze login`'
  * spawn lands. A reload empties it, and those agents go on personal.
  */
 let cleanAgents = new Set<string>()
+
+/** Blocked paths used while the credits were out: allowed then, but in the history once they are back. */
+const touched = new Set<string>()
+
+/** When the person was last told that a request was kept from Ajou. */
+let unsafeToldAt = 0
+const UNSAFE_QUIET_MS = 10 * 60 * 1000
 
 /** A scan waiting for the pane's answer. */
 let planned: ScanPlan | undefined
@@ -228,6 +289,14 @@ async function refreshBalance($: $) {
     await update($, balance, () => left)
     const r = await read($, route)
     if (r.kind === 'exhausted' && left >= RESUME_AT) {
+      // Blocked paths were free to use meanwhile, so ask as `turnOn` does.
+      const hits = mainStaysPersonal(await read($, mode)) ? [] : await blockedSoFar($)
+      if (hits.length) {
+        await turnOff($)
+        await update($, confirm, () => hits)
+        $.ui.toast(`bhop: Ajou 잔액이 ${fmt(left)}로 회복됐지만, 이 대화에 차단 경로(${hits.join(', ')})의 내용이 있어 꺼 두었습니다. bhop 패널에서 확인해 주십시오.`)
+        return
+      }
       await update($, route, () => ({ kind: 'ajou' }) as Route)
       await logSwitch($, `잔액 ${fmt(left)} → 다시 Ajou`)
       $.ui.toast(`bhop: Ajou 잔액이 ${fmt(left)}로 회복되어 다시 Ajou로 보냅니다.`)
@@ -257,6 +326,8 @@ async function turnOn($: $, force = false): Promise<string> {
     return `bhop: 아직 켜지 않았습니다. 이 대화에 차단 경로(${hits.join(', ')})의 내용이 있어, 켜면 그 내용도 Ajou로 전송됩니다. bhop 패널에서 확인하거나 /bhop on force를 입력해 주십시오.`
   }
   await update($, confirm, () => null)
+  touched.clear()
+  unsafeToldAt = 0
   if (!(await read($, isOn))) cleanAgents = new Set()
   await update($, isOn, () => true)
   await update($, route, () => ({ kind: 'ajou' }) as Route)
@@ -789,24 +860,37 @@ export const register: Register = on => {
   // go to Ajou again once the balance is back.
   on('tool.call', async ($, e, next) => {
     // Grep of a folder: blocked files are left out of the search.
-    const clean = async (rules: Rule[]) => (e.tool === 'Grep' ? { ...e, glob: grepGlob(e as unknown as Record<string, unknown>, rules, await $.session.root()) } : e)
+    const input = e as unknown as Record<string, unknown>
+    const clean = (block: Block) => (e.tool === 'Grep' ? { ...e, glob: grepGlob(input, block) } : e)
     if (e.agentId !== undefined && scanners.has(e.agentId)) {
-      const input = e as unknown as Record<string, unknown>
       const root = await $.session.root()
-      const rules = await loadBlock($)
-      const why = blockedTool(e.tool, input, rules) ?? outsideRoot(e.tool, input, root)
+      const block = await loadBlock($)
+      const path = input.file_path ?? input.path
+      const real = typeof path === 'string' && path ? await realPath($, path) : undefined
+      const isOut = typeof real === 'string' && !isInside(real, (await realPath($, root)) ?? root)
+      const why = (await whyBlocked($, e.tool, input, block)) ?? outsideRoot(e.tool, input, root) ?? (isOut ? String(path) : undefined)
       if (why !== undefined) return { deny: `bhop scan: 차단 경로나 프로젝트 폴더 밖(${why})은 읽지 않습니다.` }
-      const ran = await next(await clean(rules))
+      const ran = await next(clean(block))
       if (e.tool === 'Read' && ran.deny === undefined && typeof input.file_path === 'string') run?.opened.add(input.file_path)
       return ran
     }
     if (!(await read($, isOn))) return next(e)
     const m = await read($, mode)
-    if (m === 'ajou-first' && (await read($, route)).kind !== 'ajou') return next(e)
-    if (!goesToAjou(m, e.agentId, cleanAgents)) return next(e)
-    const rules = await loadBlock($)
-    const hit = blockedTool(e.tool, e as unknown as Record<string, unknown>, rules)
-    if (!hit) return next(await clean(rules))
+    const isAway = m === 'ajou-first' && (await read($, route)).kind !== 'ajou'
+    if (!isAway && !goesToAjou(m, e.agentId, cleanAgents)) return next(e)
+    let block: Block | undefined
+    let hit: string | undefined
+    try {
+      block = await loadBlock($)
+      hit = await whyBlocked($, e.tool, input, block)
+    } catch {
+      hit = '확인 실패'
+    }
+    if (isAway) {
+      if (hit) touched.add(hit)
+      return next(e)
+    }
+    if (!hit && block) return next(clean(block))
     await logSwitch($, `차단: ${e.tool} (${hit})`)
     return {
       deny: `bhop: Ajou로 보내는 중에는 차단 경로(${hit})를 다루지 않습니다. 필요하면 사용자에게 /bhop off 후 다시 요청해 달라고 안내해 주십시오.`,
@@ -921,7 +1005,14 @@ export const register: Register = on => {
       return next(e)
     }
     const body = gatewayBody(e.init?.body, new Set(await read($, connectorTools)), await loadRules($))
-    if (body === undefined) return next(e)
+    if (body === undefined) {
+      if (Date.now() - unsafeToldAt > UNSAFE_QUIET_MS) {
+        unsafeToldAt = Date.now()
+        await logSwitch($, '개인 지침 표시가 섞인 요청 → 개인')
+        $.ui.toast('bhop: 요청에 개인 지침 표시가 섞여 있어 Ajou 대신 개인 계정으로 보냅니다. 이 내용이 대화에 남아 있는 동안 계속됩니다.')
+      }
+      return next(e)
+    }
 
     const routed = await next({
       ...e,
