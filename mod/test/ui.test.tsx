@@ -13,13 +13,13 @@ const PANE = {
 const SURFACES = ['terminal', 'desktop'] as const
 
 /** Stands for the engine: a key in the env, an empty disk, a gateway with credit. */
-function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unknown; listing?: string; sizes?: string; isSpawnRefused?: boolean } = {}) {
+function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unknown; listing?: string; sizes?: string; isSpawnRefused?: boolean; models?: string } = {}) {
   const env: Record<string, string | undefined> = { BAZE_API_KEY: opts.key, BAZE_API_BASE: 'http://gw.test', HOME: '/home/u' }
   const seen = { opened: 0, saved: opts.saved, isOnline: true, remaining: 7000, spawned: [] as any[] }
   on('env.get', (_: unknown, e: { name: string }) => ({ value: env[e.name] }))
   on('fs.read', () => ({ value: '' }))
   on('session.root', () => ({ value: '/proj' }))
-  on('http.fetch', () => ({ value: { ok: seen.isOnline, status: seen.isOnline ? 200 : 500, headers: {}, text: JSON.stringify({ total: { remaining: seen.remaining } }) } }))
+  on('http.fetch', (_: unknown, e: any) => (JSON.stringify(e).includes('/models/') ? { value: { ok: opts.models !== undefined, status: 200, headers: {}, text: opts.models ?? '' } } : { value: { ok: seen.isOnline, status: seen.isOnline ? 200 : 500, headers: {}, text: JSON.stringify({ total: { remaining: seen.remaining } }) } }))
   on('process.run', (_: unknown, e: any) => ({ value: { exitCode: 0, stdout: (JSON.stringify(e).includes('cat-file') ? opts.sizes : opts.listing) ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
   on('agent.spawn', (_: unknown, e: any) => {
     seen.spawned.push(e)
@@ -316,4 +316,23 @@ test('a scan whose agents all fail does not read as a clean one', async ($, on) 
 test('/bhop scan says why it cannot run', async ($, on) => {
   engine(on, { key: 'K' })
   expect((await $.command.run({ command: 'bhop', args: 'scan' })).text).toContain('소스 파일이 없습니다')
+})
+
+test('the subagent model is picked from what Ajou serves, and saved', async ($, on) => {
+  const row = (id: string, input: number, output: number) => ({ id, type: 'llm', endpoints: ['/v1/gateway/claude/v1/messages/'], pricing: { input, output } })
+  const seen = engine(on, { key: 'K', models: JSON.stringify({ data: [row('claude-opus-5-6', 4, 20), row('claude-haiku-5-5', 0.1, 0.5)] }) })
+  await $.command.run({ command: 'bhop', args: 'panel' })
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const props = async () => (await pane.find({ key: 'model' }))?.props as any
+  expect((await props()).options.map((o: any) => o.label)).toEqual(['그대로', 'Haiku 5.5 · 0.1/0.5', 'Opus 5.6 · 4/20'])
+  expect((await props()).value).toBe('none')
+  await pane.select({ key: 'model', value: 'claude-haiku-5-5' })
+  expect((await props()).value).toBe('claude-haiku-5-5')
+  expect(seen.saved).toBe('claude-haiku-5-5')
+  expect((await $.command.run({ command: 'bhop', args: 'model opus 5.6' })).text).toContain('Opus 5.6')
+  expect((await props()).value).toBe('claude-opus-5-6')
+  expect((await $.command.run({ command: 'bhop', args: 'model gpt' })).text).toContain('목록에 없습니다')
+  await pane.select({ key: 'model', value: 'none' })
+  expect(seen.saved).toBe('none')
+  await pane.unmount()
 })
