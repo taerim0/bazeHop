@@ -17,7 +17,7 @@ Claude Code 2.1.334 이상이 필요하다. 설치해도 기본은 OFF이고, �
 2. 모드를 설치한다.
    - 터미널: `/plugin install bazehop --marketplace taerim0/bazeHop`
    - 데스크톱 앱: 입력창 옆 + → Plugins → Add marketplace에 `taerim0/bazeHop` → Add plugin
-3. 새 세션에서 입력창 아래 `bhop` 버튼이나 `/bhop on`으로 켠다.
+3. 새 세션에서 입력창 아래 `BHOP` 버튼이나 `/bhop on`으로 켠다.
 
 개발할 땐 클론한 폴더를 등록한다. 설치본이 그 폴더를 직접 읽어서, 고친 뒤 `/reload-plugins`만 하면 된다.
 

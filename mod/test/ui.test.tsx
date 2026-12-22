@@ -39,7 +39,7 @@ function engine(on: any, opts: { key?: string; history?: unknown[] } = {}) {
 
 const footerLine = async ($: any) => {
   const ui = await $.ui.mount({ ...FOOTER, surface: 'desktop' })
-  const line = (await ui.find({ type: 'Text', text: /bhop/ }))?.text
+  const line = (await ui.find({ type: 'Text', text: /BHOP/ }))?.text
   await ui.unmount()
   return line
 }
@@ -48,7 +48,7 @@ test('the footer item says where requests go and opens the pane', async ($, on) 
   const seen = engine(on, { key: 'K' })
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...FOOTER, surface })
-    expect((await ui.find({ type: 'Text', text: /bhop/ }))?.text).toContain('bhop')
+    expect((await ui.find({ type: 'Text', text: /BHOP/ }))?.text).toContain('BHOP')
     await ui.press({ key: 'bhop' })
     await ui.unmount()
   }
@@ -63,7 +63,7 @@ test('the pane ON button routes to Ajou and shows the balance; OFF turns it back
   expect(await pane.find({ type: 'Text', text: /8,000 중 87% 남음/ })).toBeDefined()
   expect(await pane.find({ type: 'Text', text: /28일 뒤 초기화/ })).toBeDefined()
   expect(await pane.find({ type: 'Text', text: /하루 250씩/ })).toBeDefined()
-  expect(await footerLine($)).toContain('bhop 87%')
+  expect(await footerLine($)).toContain('BHOP 87%')
 
   await pane.press({ key: 'power' })
   expect(await footerLine($)).not.toContain('%')

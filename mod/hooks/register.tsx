@@ -277,10 +277,8 @@ export const register: Register = on => {
 
   // One item in the footer under the prompt, beside the engine's own labels;
   // a press opens the pane, where everything else lives (DESIGN.md §6).
-  // A desktop clips what is taller than this row: the Box makes the Button a
-  // card, as tall as its text alone, so the text is small and the dot a low glyph.
-  // The one-row Box centers it, so what still overflows is padding, not letters.
-  // Engines up to 2.1.336 at least refuse a Box in a Button: they get no card.
+  // A desktop clips the bottom of this row, so the label is in capitals (no
+  // tail to lose), the text is small and the dot a low glyph.
   on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
     const { Box, Button, Text } = $.ui.resolve(e)
     const on_ = await read($, isOn)
@@ -288,18 +286,12 @@ export const register: Register = on => {
     const b = await read($, balance)
     const { dot, color } = dotOf(on_, r)
     const tail = !on_ ? '' : r.kind !== 'ajou' ? ' 개인' : b !== null ? ` ${percentLeft(b)}%` : ''
-    const mark = <Text size="caption" color={color} dimColor={!color}>{e.surface === 'terminal' ? dot : '•'}</Text>
-    const name = <Text size="caption"> bhop{tail}</Text>
-    const open = () => openPane($)
-    let item
-    try {
-      item = <Button key="bhop" plain onPress={open}><Box flexDirection="row">{mark}{name}</Box></Button>
-    } catch {
-      item = <Button key="bhop" plain onPress={open}>{mark}{name}</Button>
-    }
     return (
       <Box flexDirection="row">
-        <Box height={1} alignItems="center">{item}</Box>
+        <Button key="bhop" plain onPress={() => openPane($)}>
+          <Text size="caption" color={color} dimColor={!color}>{e.surface === 'terminal' ? dot : '•'}</Text>
+          <Text size="caption"> BHOP{tail}</Text>
+        </Button>
         <Text> </Text>
         {await next(e)}
       </Box>
