@@ -228,6 +228,20 @@ job(async () => {
     check('auto: the first turn has the guide', main(r).length > 0 && count(main(r)[0], START) === 1)
     check('auto: the second turn has it once, not twice', count(last(r), START) === 1, `${count(last(r), START)}`)
     check('auto: main stays personal', r.gw.length === 0, `${r.gw.length} requests`)
+    check('auto: the first turn may use the reader', main(r)[0]?.body.split('bazehop:reader').length > 2)
+  })
+  job(async () => {
+    const reader = { description: 'probe', prompt: AGENT_TASK, subagent_type: 'bazehop:reader' }
+    const r = await scenario('auto reader', {}, ['/bhop mode subagents-auto', '/bhop on', MAIN_SECRET], { spawns: [reader] })
+    const q = r.gw[0]
+    check('auto: the reader goes to Ajou', q !== undefined && !r.gw.some(x => x.body.includes(MAIN_SECRET)), `${r.gw.length} requests`)
+    if (q) {
+      const body = JSON.parse(q.body)
+      check('auto: the reader only reads', body.tools.map(t => t.name).sort().join() === 'Glob,Grep,Read', body.tools.map(t => t.name).join())
+      check('auto: the reader runs on Haiku', /haiku/.test(body.model), body.model)
+      check('auto: the reader stays light', q.body.length < 20_000, `${q.body.length} bytes`)
+      noLeak('auto reader', q)
+    }
   })
   job(async () => {
     const r = await scenario('auto off', {}, ['/bhop mode subagents-auto', '/bhop on', 'one', '/bhop off', 'two', 'three'])
@@ -244,7 +258,7 @@ job(async () => {
   })
   job(async () => {
     const r = await scenario('not auto', {}, ['/bhop mode subagents', '/bhop on', 'one'])
-    check('subagents: no guide', main(r).length > 0 && !main(r).some(q => q.body.includes(START)))
+    check('subagents: no guide, no reader', main(r).length > 0 && !main(r).some(q => q.body.includes(START) || q.body.includes('bazehop:reader')))
   })
 })
 

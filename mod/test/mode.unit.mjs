@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { agentOf, goesToAjou, GUIDE, GUIDE_END, guideChange, MODES, parseMode, startsClean } from '../hooks/mode.ts'
+import { agentOf, goesToAjou, GUIDE, GUIDE_END, guideChange, MODES, parseMode, READER, READER_TYPE, startsClean } from '../hooks/mode.ts'
 
 test('ajou-first sends every request', () => {
   assert.equal(goesToAjou('ajou-first', undefined, new Set([])), true)
@@ -48,4 +48,10 @@ test('the guide is told once, and taken back once', () => {
 
 test('each mode has a name of its own', () => {
   assert.equal(new Set(MODES.map(m => m.label)).size, MODES.length)
+})
+
+test('the reader can only read, and the guide names it', () => {
+  assert.deepEqual([...READER.tools], ['Read', 'Grep', 'Glob'])
+  assert.equal(READER_TYPE, `bazehop:${READER.name}`)
+  assert.ok(GUIDE.includes(READER_TYPE))
 })
