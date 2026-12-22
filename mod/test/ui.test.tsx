@@ -13,9 +13,9 @@ const PANE = {
 const SURFACES = ['terminal', 'desktop'] as const
 
 /** Stands for the engine: a key in the env, an empty disk, a gateway with credit. */
-function engine(on: any, opts: { key?: string; history?: unknown[] } = {}) {
+function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unknown } = {}) {
   const env: Record<string, string | undefined> = { BAZE_API_KEY: opts.key, BAZE_API_BASE: 'http://gw.test', HOME: '/home/u' }
-  const seen = { opened: 0 }
+  const seen = { opened: 0, saved: opts.saved }
   on('env.get', (_: unknown, e: { name: string }) => ({ value: env[e.name] }))
   on('fs.read', () => ({ value: '' }))
   on('session.root', () => ({ value: '/proj' }))
@@ -25,6 +25,11 @@ function engine(on: any, opts: { key?: string; history?: unknown[] } = {}) {
   on('ui.open', () => {
     seen.opened++
     return { value: { isPlaced: true } }
+  })
+  on('store.get', () => ({ value: seen.saved }))
+  on('store.set', (_: unknown, e: { value: unknown }) => {
+    seen.saved = e.value
+    return { value: undefined }
   })
   on('clock.now', () => ({ value: Date.UTC(2026, 11, 4, 6, 0) }))
   on('clock.every', () => ({ value: { cancel() {} } }))
@@ -178,8 +183,55 @@ test('the pane is one column beside the chat and two under it', async ($, on) =>
       expect(await pane.find({ key: 'actions' }) !== undefined).toBe(direction === 'column')
       expect(await pane.find({ key: 'power' })).toBeDefined()
       expect(await pane.find({ key: 'refresh' })).toBeDefined()
-      expect(await pane.find({ type: 'Text', text: /Ajou 먼저/ })).toBeDefined()
+      expect(await pane.find({ key: 'mode' })).toBeDefined()
       await pane.unmount()
     }
   }
+})
+
+test('the mode picker changes the mode and saves it', async ($, on) => {
+  const seen = engine(on, { key: 'K' })
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await pane.find({ key: 'mode' }))?.props?.value).toBe('ajou-first')
+  await pane.select({ key: 'mode', value: 'subagents' })
+  expect((await pane.find({ key: 'mode' }))?.props?.value).toBe('subagents')
+  expect(seen.saved).toBe('subagents')
+  await pane.press({ key: 'power' })
+  expect(await pane.find({ type: 'Text', text: /서브에이전트만 Ajou로 보내는 중/ })).toBeDefined()
+  await pane.unmount()
+})
+
+test('subagents mode turns on without asking; going back to ajou-first asks', async ($, on) => {
+  engine(on, { key: 'K', history: ENV_READ })
+  await $.command.run({ command: 'bhop', args: 'mode subagents' })
+  expect((await $.command.run({ command: 'bhop', args: 'on' })).text).toContain('bhop ON')
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.select({ key: 'mode', value: 'ajou-first' })
+  expect(await pane.find({ type: 'Text', text: /모드를 바꾸기 전에/ })).toBeDefined()
+  expect((await pane.find({ key: 'mode' }))?.props?.value).toBe('subagents')
+  await pane.press({ key: 'no' })
+  expect((await pane.find({ key: 'mode' }))?.props?.value).toBe('subagents')
+  expect(await pane.find({ type: 'Text', text: /서브에이전트만 Ajou로 보내는 중/ })).toBeDefined()
+
+  await pane.select({ key: 'mode', value: 'ajou-first' })
+  await pane.press({ key: 'yes' })
+  expect((await pane.find({ key: 'mode' }))?.props?.value).toBe('ajou-first')
+  expect(await pane.find({ key: 'yes' })).toBeUndefined()
+  await pane.unmount()
+})
+
+test('in subagents mode the main conversation may use a blocked path', async ($, on) => {
+  engine(on, { key: 'K' })
+  on('tool.call', () => ({ result: { text: 'ran' } }))
+  await $.command.run({ command: 'bhop', args: 'mode subagents' })
+  await $.command.run({ command: 'bhop', args: 'on' })
+  const ran: any = await $.tool.call({ tool: 'Read', file_path: '/proj/.env' })
+  expect(ran.deny).toBeUndefined()
+})
+
+test('/bhop mode refuses a name it does not know', async ($, on) => {
+  const seen = engine(on, { key: 'K' })
+  expect((await $.command.run({ command: 'bhop', args: 'mode scan' })).text).toContain('사용법')
+  expect(seen.saved).toBeUndefined()
 })

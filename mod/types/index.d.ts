@@ -20,7 +20,9 @@ declare module 'claude-code' {
       connectorTools: string[]
       switches: Switch[]
       rules: RulesInfo | null
-      /** Blocked paths an ON press found, awaiting the pane's answer. */
+      /** `Mode` of hooks/mode.ts, spelled out: this file may import nothing. */
+      mode: 'ajou-first' | 'subagents'
+      /** Blocked paths an ON press or a mode change found, awaiting the pane's answer. */
       confirm: string[] | null
     }
   }
