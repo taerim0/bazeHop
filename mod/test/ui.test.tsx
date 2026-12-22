@@ -13,13 +13,15 @@ const PANE = {
 const SURFACES = ['terminal', 'desktop'] as const
 
 /** Stands for the engine: a key in the env, an empty disk, a gateway with credit. */
-function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unknown; listing?: string; sizes?: string; isSpawnRefused?: boolean; models?: string } = {}) {
+function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unknown; listing?: string; sizes?: string; isSpawnRefused?: boolean; models?: string; tokens?: number } = {}) {
   const env: Record<string, string | undefined> = { BAZE_API_KEY: opts.key, BAZE_API_BASE: 'http://gw.test', HOME: '/home/u' }
   const seen = { opened: 0, saved: opts.saved, isOnline: true, remaining: 7000, spawned: [] as any[] }
   on('env.get', (_: unknown, e: { name: string }) => ({ value: env[e.name] }))
   on('fs.read', () => ({ value: '' }))
   on('session.root', () => ({ value: '/proj' }))
   on('http.fetch', (_: unknown, e: any) => (JSON.stringify(e).includes('/models/') ? { value: { ok: opts.models !== undefined, status: 200, headers: {}, text: opts.models ?? '' } } : { value: { ok: seen.isOnline, status: seen.isOnline ? 200 : 500, headers: {}, text: JSON.stringify({ total: { remaining: seen.remaining } }) } }))
+  on('session.model', () => ({ value: 'claude-opus-5-6' }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: opts.tokens, window: 1_000_000 }, rateLimits: [] } }))
   on('process.run', (_: unknown, e: any) => ({ value: { exitCode: 0, stdout: (JSON.stringify(e).includes('cat-file') ? opts.sizes : opts.listing) ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
   on('agent.spawn', (_: unknown, e: any) => {
     seen.spawned.push(e)
@@ -334,5 +336,28 @@ test('the subagent model is picked from what Ajou serves, and saved', async ($, 
   expect((await $.command.run({ command: 'bhop', args: 'model gpt' })).text).toContain('목록에 없습니다')
   await pane.select({ key: 'model', value: 'none' })
   expect(seen.saved).toBe('none')
+  await pane.unmount()
+})
+
+test('ON over a long conversation says what it takes and asks first', async ($, on) => {
+  const opus = { id: 'claude-opus-5-6', type: 'llm', endpoints: ['/v1/gateway/claude/v1/messages/'], pricing: { input: 4, output: 20, cache_write: 5, cache_write_1h: 8 } }
+  engine(on, { key: 'K', models: JSON.stringify({ data: [opus] }), tokens: 324_000 })
+  const asked = await $.command.run({ command: 'bhop', args: 'on' })
+  expect(asked.text).toContain('아직 켜지 않았습니다')
+  expect(asked.text).toContain('1,620~2,592크레딧')
+  expect(asked.text).not.toContain('차단 경로')
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Text', text: /1,620~2,592크레딧/ })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: /차단 경로/ })).toBeUndefined()
+  await pane.press({ key: 'no' })
+  expect(await footerLine($)).not.toContain('%')
+  // where only subagents go there is nothing to ask, until the mode sends it all
+  await pane.select({ key: 'mode', value: 'subagents' })
+  expect((await $.command.run({ command: 'bhop', args: 'on' })).text).toContain('bhop ON')
+  expect((await $.command.run({ command: 'bhop', args: 'mode ajou-first' })).text).toContain('아직 바꾸지 않았습니다')
+  await pane.press({ key: 'yes' })
+  expect((await pane.find({ key: 'mode' }))?.props?.value).toBe('ajou-first')
+  // already there: its cache is too
+  expect((await $.command.run({ command: 'bhop', args: 'on' })).text).toContain('bhop ON')
   await pane.unmount()
 })

@@ -32,7 +32,10 @@ export type ScanView = {
 }
 
 /** A model Ajou serves to Claude Code; prices are credits per 1,000 tokens. */
-export type Model = { id: string; name: string; input: number | null; output: number | null }
+export type Model = { id: string; name: string; input: number | null; output: number | null; cacheWrite: number | null; cacheWrite1h: number | null }
+
+/** What sending a conversation to Ajou for the first time takes. */
+export type FirstCost = { tokens: number; low: number | null; high: number | null }
 
 declare module 'claude-code' {
   interface PluginState {
@@ -48,6 +51,8 @@ declare module 'claude-code' {
       mode: 'ajou-first' | 'subagents' | 'subagents-auto'
       /** Blocked paths an ON press or a mode change found, awaiting the pane's answer. */
       confirm: string[] | null
+      /** With `confirm`: what the first request takes, where that is much. */
+      confirmCost: FirstCost | null
       /** The model for subagents that name none; null leaves it to the engine. */
       subagentModel: string | null
       /** What Ajou serves to Claude Code, once asked. */

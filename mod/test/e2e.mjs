@@ -24,14 +24,14 @@ const SCANNER_MARK = '보안 코드 리뷰어'
 const AGENT_TASK = 'SUBAGENT_TASK_a61'
 
 /** An answer of `text`, or with `inputs` one that calls `tool` with each. */
-function sse(res, text, inputs = [], tool = 'Agent') {
+function sse(res, text, inputs = [], tool = 'Agent', inputTokens = 1) {
   const calls = inputs.flatMap((input, i) => [
     { type: 'content_block_start', index: i + 1, content_block: { type: 'tool_use', id: `toolu_${Date.now()}_${i}`, name: tool, input: {} } },
     { type: 'content_block_delta', index: i + 1, delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) } },
     { type: 'content_block_stop', index: i + 1 },
   ])
   const ev = [
-    { type: 'message_start', message: { id: 'm', type: 'message', role: 'assistant', model: 'x', content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 1 } } },
+    { type: 'message_start', message: { id: 'm', type: 'message', role: 'assistant', model: 'x', content: [], stop_reason: null, usage: { input_tokens: inputTokens, output_tokens: 1 } } },
     { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
     { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } },
     { type: 'content_block_stop', index: 0 },
@@ -81,7 +81,7 @@ function server(name, answer) {
         return hasTool ? sse(res, '', [{ message: answer.scanSays }], 'SubagentHandback') : sse(res, answer.scanSays)
       }
       if (answer.calls && body.includes(AGENT_TASK) && !body.includes('tool_result')) return sse(res, '', [answer.calls.input], answer.calls.tool)
-      sse(res, `FROM_${name}`, spawns)
+      sse(res, `FROM_${name}`, spawns, undefined, answer.inputTokens)
     })
   })
   return new Promise(ok => s.listen(0, '127.0.0.1', () => ok({ log, url: `http://127.0.0.1:${s.address().port}`, close: () => s.close() })))
@@ -406,6 +406,13 @@ createInterface({ input: process.stdin }).on('line', l => {
     check('a connector used before ON is asked about', r.gw.length === 0 && r.results[1].includes('커넥터 Docs'), JSON.stringify(r.results))
   })
 }
+
+// 6. a long conversation: the first request to Ajou would take much
+job(async () => {
+  const r = await scenario('long', {}, ['one', '/bhop on', 'two', '/bhop on force', 'three'], { inputTokens: 300_000 })
+  check('ON over a long conversation says the cost and waits', r.results[1].includes('375~600크레딧') && r.results[2] === 'FROM_personal', JSON.stringify(r.results))
+  check('ON force goes on over it', r.results[4] === 'FROM_ajou', JSON.stringify(r.results))
+})
 
 // 6a. the model picked for subagents
 {

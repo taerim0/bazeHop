@@ -1,7 +1,7 @@
 // The subagent model list (mod/hooks/models.ts).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { findModel, modelName, parseModelId, parseModels, priceText, takesPick } from '../hooks/models.ts'
+import { costText, findModel, firstCost, modelName, parseModelId, parseModels, priceText, takesPick } from '../hooks/models.ts'
 
 const claude = ['/v1/gateway/chat/completions/', '/v1/gateway/claude/v1/messages/']
 const row = (id, input, output, created = 1, more = {}) => ({ id, type: 'llm', created, endpoints: claude, pricing: { input, output }, ...more })
@@ -33,4 +33,18 @@ test('a pick goes only to agents that surely name no model', () => {
   assert.ok(!takesPick({ subagentType: 'general-purpose', provider: engine, model: 'opus' }, 'bazehop:reader'))
   assert.ok(!takesPick({ subagentType: 'mine', provider: { plugin: 'user' } }, 'bazehop:reader'))
   assert.ok(!takesPick({ subagentType: 'mine' }, 'bazehop:reader'))
+})
+
+test('a first request is asked about when it takes much', () => {
+  const opus = { id: 'o', name: 'Opus', input: 4, output: 20, cacheWrite: 5, cacheWrite1h: 8 }
+  const haiku = { id: 'h', name: 'Haiku', input: 0.1, output: 0.5, cacheWrite: 0.125, cacheWrite1h: 0.2 }
+  const real = firstCost(324_000, opus)
+  assert.ok(real.low < 2105 && 2105 < real.high)
+  assert.equal(costText(real), '대화가 깁니다(약 32만 토큰). 첫 요청에 약 1,620~2,592크레딧이 듭니다.')
+  assert.equal(firstCost(30_000, opus), null)
+  assert.equal(firstCost(900_000, haiku), null)
+  assert.equal(firstCost(undefined, opus), null)
+  assert.equal(firstCost(50_000, undefined), null)
+  assert.deepEqual(firstCost(200_000, undefined), { tokens: 200_000, low: null, high: null })
+  assert.deepEqual(firstCost(200_000, { ...opus, cacheWrite: null, cacheWrite1h: null }), { tokens: 200_000, low: 1000, high: 1600 })
 })
