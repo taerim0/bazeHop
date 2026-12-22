@@ -21,7 +21,7 @@ declare module 'claude-code' {
       switches: Switch[]
       rules: RulesInfo | null
       /** `Mode` of hooks/mode.ts, spelled out: this file may import nothing. */
-      mode: 'ajou-first' | 'subagents'
+      mode: 'ajou-first' | 'subagents' | 'subagents-auto'
       /** Blocked paths an ON press or a mode change found, awaiting the pane's answer. */
       confirm: string[] | null
     }

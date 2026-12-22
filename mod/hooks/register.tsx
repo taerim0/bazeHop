@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import { bazeRules, gatewayBody, gatewayHeaders, scrub } from './gateway'
 import { blockedInHistory, blockedTool, parseRules, type Rule } from './guard'
-import { agentOf, DEFAULT_MODE, goesToAjou, MODES, parseMode, startsClean, type Mode } from './mode'
+import { agentOf, DEFAULT_MODE, goesToAjou, GUIDE, GUIDE_END, guideChange, mainStaysPersonal, MODES, parseMode, startsClean, type Mode } from './mode'
 import { daysToReset, isWide, MONTHLY, percentLeft, perDay, RING, ringSvg } from './view'
 import type { Route, RulesInfo, Switch } from '../types'
 
@@ -118,7 +118,7 @@ const PANE = 'bazehop'
 const LOGIN = '`npx @mindlogic-ai/baze login`'
 
 /**
- * Agents started clean under this ON in `subagents`: the ones that go to Ajou.
+ * Agents started clean under this ON while main stays personal: the ones that go to Ajou.
  * In memory, not in `$.state`: a hook reads the state as it stood when its event
  * was raised, and an agent's first request is raised before a write from its
  * spawn lands. A reload empties it, and those agents go on personal.
@@ -130,7 +130,7 @@ let poll: { cancel: () => void } | undefined
 /** Where requests go now, in words. */
 function whereText(on_: boolean, r: Route, m: Mode): string {
   if (!on_) return 'OFF · 개인 계정'
-  if (r.kind === 'ajou') return m === 'subagents' ? 'ON · 서브에이전트만 Ajou' : 'ON · Ajou'
+  if (r.kind === 'ajou') return mainStaysPersonal(m) ? 'ON · 서브에이전트만 Ajou' : 'ON · Ajou'
   if (r.kind === 'exhausted') return 'ON · 개인 (Ajou 소진)'
   if (r.kind === 'no-key') return 'ON · 개인 (Ajou 키 없음)'
   return `ON · 개인 (Ajou 키 오류 ${r.status})`
@@ -139,7 +139,7 @@ function whereText(on_: boolean, r: Route, m: Mode): string {
 /** The pane's headline. */
 function headline(on_: boolean, r: Route, m: Mode): string {
   if (!on_) return '개인 계정 사용 중'
-  if (r.kind === 'ajou') return m === 'subagents' ? '서브에이전트만 Ajou로 보내는 중' : 'Ajou로 보내는 중'
+  if (r.kind === 'ajou') return mainStaysPersonal(m) ? '서브에이전트만 Ajou로 보내는 중' : 'Ajou로 보내는 중'
   if (r.kind === 'exhausted') return '개인으로 전환됨 · Ajou 소진'
   if (r.kind === 'no-key') return '개인으로 전환됨 · Ajou 키 없음'
   return `개인으로 전환됨 · Ajou 키 오류 ${r.status}`
@@ -190,13 +190,13 @@ function startPoll($: $) {
 /**
  * Turns bhop on; the message to show, or why it stayed off. When the
  * conversation already holds a blocked path it stays off and leaves the
- * question in `confirm` for the pane, unless `force`. In `subagents` the
- * conversation does not go to Ajou, so there is nothing to ask.
+ * question in `confirm` for the pane, unless `force`. Where main
+ * stays personal the conversation does not go to Ajou, so there is nothing to ask.
  */
 async function turnOn($: $, force = false): Promise<string> {
   if (!(await loadCred($))) return `bhop: Ajou 키가 없습니다. 먼저 ${LOGIN}을 실행해 주십시오.`
   const m = await read($, mode)
-  const hits = force || m === 'subagents' ? [] : await blockedSoFar($)
+  const hits = force || mainStaysPersonal(m) ? [] : await blockedSoFar($)
   if (hits.length) {
     await update($, confirm, () => hits)
     return `bhop: 아직 켜지 않았습니다. 이 대화에 차단 경로(${hits.join(', ')})의 내용이 있어, 켜면 그 내용도 Ajou로 전송됩니다. bhop 패널에서 확인하거나 /bhop on force를 입력해 주십시오.`
@@ -205,10 +205,10 @@ async function turnOn($: $, force = false): Promise<string> {
   if (!(await read($, isOn))) cleanAgents = new Set()
   await update($, isOn, () => true)
   await update($, route, () => ({ kind: 'ajou' }) as Route)
-  await logSwitch($, m === 'subagents' ? 'ON → 서브에이전트만 Ajou' : 'ON → Ajou')
+  await logSwitch($, mainStaysPersonal(m) ? 'ON → 서브에이전트만 Ajou' : 'ON → Ajou')
   startPoll($)
   await Promise.all([refreshBalance($), refreshRules($)])
-  if (m === 'subagents') return 'bhop ON: 지금부터 시작하는 서브에이전트의 요청만 Ajou 크레딧으로 보냅니다. 메인 대화는 개인 계정을 사용합니다.'
+  if (mainStaysPersonal(m)) return 'bhop ON: 지금부터 시작하는 서브에이전트의 요청만 Ajou 크레딧으로 보냅니다. 메인 대화는 개인 계정을 사용합니다.'
   return 'bhop ON: 이 세션의 모델 요청을 Ajou 크레딧으로 보냅니다. 소진되면 개인 계정으로 넘어갑니다. 이미 대화에 있는 내용도 Ajou로 전송됩니다.'
 }
 
@@ -240,7 +240,8 @@ async function setMode($: $, to: Mode, force = false): Promise<string> {
   }
   await update($, confirm, () => null)
   if (from !== to) {
-    cleanAgents = new Set()
+    // Between the two subagent modes the same agents keep going to Ajou.
+    if (mainStaysPersonal(from) !== mainStaysPersonal(to)) cleanAgents = new Set()
     await update($, mode, () => to)
     if (on_) await logSwitch($, `모드 → ${label}`)
   }
@@ -296,7 +297,19 @@ async function openPane($: $) {
 
 /** Whether bhop is on for subagents only. */
 async function sendsSubagents($: $): Promise<boolean> {
-  return (await read($, isOn)) && (await read($, mode)) === 'subagents'
+  return (await read($, isOn)) && mainStaysPersonal(await read($, mode))
+}
+
+/**
+ * Tells the main conversation to use subagents, or that it no longer should. A
+ * row at the end leaves what was sent before, and its cache, as they are. What
+ * was told is read from the messages the model gets, so a compaction that drops
+ * the row brings it again.
+ */
+async function tellGuide($: $): Promise<void> {
+  const wanted = (await read($, isOn)) && (await read($, mode)) === 'subagents-auto' && (await read($, route)).kind === 'ajou'
+  const change = guideChange(wanted, await $.session.messages({ as: 'api' }))
+  if (change) await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: change }] } })
 }
 
 export const register: Register = on => {
@@ -304,7 +317,7 @@ export const register: Register = on => {
     await $.command.register({
       name: 'bhop',
       description: 'bazehop: Ajou 크레딧을 먼저 사용합니다 (on | off | mode | status | panel)',
-      argumentHint: 'on | off | mode ajou-first|subagents | status | panel',
+      argumentHint: 'on | off | mode ajou-first|subagents|subagents-auto | status | panel',
     })
     $.ui.status(undefined) // the footer item replaced the status line
     const started = await next(e)
@@ -536,7 +549,14 @@ export const register: Register = on => {
     }
   })
 
-  // In `subagents`, note each agent that starts with a context of its own; only
+  // At `turn.start` the turn's first request is already made: a row added there
+  // goes with the one after.
+  on('prompt.submit', async ($, e, next) => {
+    await tellGuide($)
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  // Where main stays personal, note each agent that starts with a context of its own; only
   // these go to Ajou (mode.ts).
   on('agent.spawn', async ($, e, next) => {
     const agents = cleanAgents
