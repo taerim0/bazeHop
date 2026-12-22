@@ -89,12 +89,13 @@ export function planScan(target: string, files: readonly ScanFile[], isBlocked: 
 /**
  * Credits a plan may take, low and high. Haiku costs, per 1,000 tokens, 0.125
  * credits to read first, 0.01 to read again and 0.5 to write (fits three real
- * runs). Guessed: 3.3 bytes a token, and what each agent writes and rereads; the
- * high end covers the first real scan (37,000 tokens of code, about 26).
+ * runs). A token is 3.3 bytes of plain code, but 1.7 where there is much Korean.
+ * What each agent writes and rereads took 1 to 11 credits in a real scan of four
+ * groups (400 KB, about 45 in all).
  */
 export function estimate(plan: ScanPlan): [number, number] {
-  const thousands = plan.bytes / 3.3 / 1000
-  return [Math.ceil(thousands * 0.125 + plan.groups.length * 2), Math.ceil(thousands * 0.25 + plan.groups.length * 17)]
+  const read = (bytesPerToken: number) => (plan.bytes / bytesPerToken / 1000) * 0.125
+  return [Math.ceil(read(3.3) + plan.groups.length), Math.ceil(read(1.7) + plan.groups.length * 12)]
 }
 
 /** The agent that reads one group. */

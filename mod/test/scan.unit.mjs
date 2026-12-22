@@ -91,3 +91,8 @@ test('a report the engine sends on is known by its agent; its warning is kept', 
   assert.equal(handedBack(`hi <agent-message from="a1">\n${body}`), undefined)
   assert.equal(handedBack('<agent-message from="a1">\n  another shape\n</agent-message>'), undefined)
 })
+
+test('the estimate covers a real scan: 400 KB in four groups took about 45', () => {
+  const [low, high] = estimate({ target: '', groups: [['a'], ['b'], ['c'], ['d']], files: 37, bytes: 399_778, blocked: 0, large: [] })
+  assert.ok(low < 45 && 45 < high && high < 90, `${low}~${high}`)
+})
