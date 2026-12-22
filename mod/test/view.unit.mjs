@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { daysToReset, isWide, percentLeft, perDay } from '../hooks/view.ts'
+import { daysToReset, isWide, percentLeft, perDay, ringSvg } from '../hooks/view.ts'
 
 const kst = s => Date.parse(`${s}+09:00`)
 
@@ -34,4 +34,12 @@ test('the pane is wide only when wider than tall and roomy', () => {
   assert.equal(isWide(100, 60), false) // beside it on a large window
   assert.equal(isWide(140, 15), true) // under the chat
   assert.equal(isWide(50, 10), false) // short, but too narrow for two columns
+})
+
+test('the ring fills by the percent, and an empty one draws no arc', () => {
+  const dash = svg => svg.match(/stroke-dasharray="([\d.]+) ([\d.]+)"/)?.slice(1).map(Number)
+  const [half, around] = dash(ringSvg(50, false))
+  assert.ok(Math.abs(half / around - 0.5) < 0.001)
+  assert.equal(dash(ringSvg(0, true)), undefined) // a round cap would leave a dot
+  assert.notEqual(ringSvg(5, true), ringSvg(5, false))
 })

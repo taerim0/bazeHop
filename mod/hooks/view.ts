@@ -28,5 +28,24 @@ export function perDay(balance: number, now: number): number {
   return Math.max(0, Math.floor(balance / daysToReset(now)))
 }
 
+/** The ring gauge's side, in CSS pixels. */
+export const RING = 156
+
+/**
+ * The balance as a ring, filled clockwise from the top. An image cannot read
+ * the app's theme, so its colors are ones that show on light and dark alike.
+ */
+export function ringSvg(pct: number, low: boolean): string {
+  const c = RING / 2
+  const width = 10
+  const radius = c - width / 2 - 1
+  const around = 2 * Math.PI * radius
+  const circle = (stroke: string, rest = '') =>
+    `<circle cx="${c}" cy="${c}" r="${radius}" fill="none" stroke="${stroke}" stroke-width="${width}"${rest}/>`
+  const filled = ((around * Math.max(0, Math.min(100, pct))) / 100).toFixed(1)
+  const arc = circle(low ? '#d99a2b' : '#5fb760', ` stroke-linecap="round" stroke-dasharray="${filled} ${around.toFixed(1)}" transform="rotate(-90 ${c} ${c})"`)
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${RING}" height="${RING}" viewBox="0 0 ${RING} ${RING}">${circle('#808080', ' stroke-opacity="0.22"')}${pct > 0 ? arc : ''}</svg>`
+}
+
 /** Whether the pane is wider than tall, a cell being about twice as tall as wide. */
 export const isWide = (columns: number, rows: number): boolean => columns >= 70 && columns > rows * 2
