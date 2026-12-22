@@ -11,64 +11,127 @@ export const DEFAULT_BLOCK = [
   '*.key',
   'id_rsa*',
   'id_ed25519*',
+  '*.p12',
+  '*.pfx',
+  '*.tfstate',
+  '*.tfstate.*',
+  '.npmrc',
+  '.netrc',
+  '_netrc',
+  '.pypirc',
+  '.git-credentials',
   '~/.ssh',
   '~/.aws',
+  '~/.kube',
+  '~/.gnupg',
+  '~/.docker/config.json',
+  '~/.config/gh',
+  '~/AppData/Roaming/GitHub CLI',
   '~/.baze',
   '~/.bhop/blocked',
 ]
 
-/** A path and what is under it, or any file whose name matches. */
-export type Rule = { src: string; prefix: string } | { src: string; name: RegExp }
+/**
+ * A path and what is under it (`prefix`), the same under a home folder that is
+ * not known (`tail`), or any file whose name matches.
+ */
+export type Rule = { src: string; prefix: string } | { src: string; tail: string } | { src: string; name: RegExp }
+
+/** The rules, and what the paths they judge are relative to. */
+export type Block = { rules: Rule[]; home?: string; root?: string }
 
 const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/\/+$/, '').toLowerCase()
 
+/** The ways a shell or a tool spells the home folder. */
+const HOME = String.raw`~|\$\{?HOME\}?|\$\{?env:(?:USERPROFILE|HOME)\}?|%USERPROFILE%|\$\{?USERPROFILE\}?`
+const HOME_FIRST = new RegExp(`^(?:${HOME})(?=/|$)`, 'i')
+const HOME_IN_TEXT = new RegExp(`(^|[\\s=:(,;|&<>])(?:${HOME})(?=[/\\s;|&)]|$)`, 'gi')
+
+/** `path` as one spelling: absolute where it can be, `.` and `..` folded, lower case. */
+export function resolvePath(path: string, at: { home?: string; root?: string }): string {
+  let p = path.trim().replace(/\\/g, '/').replace(/^\/\/[?.]\//, '')
+  if (at.home) p = p.replace(HOME_FIRST, () => at.home!.replace(/\\/g, '/'))
+  p = p.replace(/^\/(?:mnt\/|cygdrive\/)?([a-z])(?=\/|$)/i, '$1:')
+  if (!/^(?:\/|[a-z]:)/i.test(p) && at.root && !HOME_FIRST.test(p)) p = `${resolvePath(at.root, {})}/${p}`
+  const out: string[] = []
+  for (const part of p.split('/')) {
+    if (part === '.' || (part === '' && out.length)) continue
+    if (part === '..' && out.length && out.at(-1) !== '..') {
+      if (out.length > 1 || out[0] !== '') out.pop()
+    } else out.push(part)
+  }
+  return out.join('/').toLowerCase()
+}
+
 /** Rules from DEFAULT_BLOCK and the lines of `~/.bhop/blocked` (`#` comments). */
-export function parseRules(extra: string | undefined, home: string | undefined): Rule[] {
+export function parseRules(extra: string | undefined, home: string | undefined, root?: string): Block {
   const lines = [...DEFAULT_BLOCK, ...(extra ?? '').split(/\r?\n/)]
   const rules: Rule[] = []
   for (const raw of lines) {
     const src = raw.trim()
     if (!src || src.startsWith('#')) continue
     if (src.includes('/') || src.includes('\\')) {
-      if (src.startsWith('~/') && !home) continue
-      const path = src.startsWith('~/') ? `${home}/${src.slice(2)}` : src
-      rules.push({ src, prefix: norm(path) })
+      if (src.startsWith('~/') && !home) rules.push({ src, tail: `/${norm(src.slice(2))}` })
+      else rules.push({ src, prefix: resolvePath(src, { home }) })
     } else {
       const re = src.toLowerCase().replace(/[.+^${}()|[\]]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')
       rules.push({ src, name: new RegExp(`^${re}$`) })
     }
   }
-  return rules
+  return { rules, home, root }
 }
 
 /** The rule `path` falls under, if any. */
-export function blockedBy(path: string, rules: readonly Rule[]): string | undefined {
-  const p = norm(path)
+export function blockedBy(path: string, block: Block): string | undefined {
+  const p = resolvePath(path, block)
+  // Windows opens `.env.` and `.env::$DATA` as `.env`.
   const base = p.slice(p.lastIndexOf('/') + 1)
-  for (const r of rules) {
-    if ('prefix' in r ? p === r.prefix || p.startsWith(`${r.prefix}/`) : r.name.test(base)) return r.src
+  const opened = base.replace(/(?!^):.*$/, '').replace(/[. ]+$/, '')
+  for (const r of block.rules) {
+    if ('prefix' in r ? p === r.prefix || p.startsWith(`${r.prefix}/`) : 'tail' in r ? `/${p}/`.includes(`${r.tail}/`) : r.name.test(base) || r.name.test(opened)) return r.src
+  }
+  return undefined
+}
+
+/**
+ * The rule a shell's glob is likely after: `.en*`, `id_*`, `server.pe?`. One that
+ * says little (`*`, `src/*`, `app.*`) passes, or everyday commands would not.
+ */
+function blockedGlob(word: string, block: Block): string | undefined {
+  const base = word.replace(/\\/g, '/').split('/').at(-1)!.toLowerCase()
+  if (!/[*?[]/.test(base)) return undefined
+  const plain = (s: string) => s.replace(/\[[^\]]*\]?|[*?]/g, '')
+  const dot = base.lastIndexOf('.')
+  const re = new RegExp(`^${base.replace(/\[[^\]]*\]?/g, '?').replace(/[.+^${}()|\]\\]/g, '\\$&').replace(/\*+/g, '.*').replace(/\?/g, '.')}$`)
+  for (const r of block.rules) {
+    if (!('name' in r)) continue
+    const isKind = r.src.startsWith('*.')
+    if (plain(isKind ? base.slice(dot + 1) : base).length < 2) continue
+    const stem = dot > 0 ? plain(base.slice(0, dot)) || 'x' : 'x'
+    const sample = (isKind ? stem + r.src.slice(1) : r.src).toLowerCase().replace(/[*?]/g, 'x')
+    if (re.test(sample)) return r.src
   }
   return undefined
 }
 
 type Input = Record<string, unknown>
-const PATH_KEYS = ['file_path', 'notebook_path', 'path']
+export const PATH_KEYS = ['file_path', 'notebook_path', 'path']
 const SHELLS = new Set(['Bash', 'PowerShell'])
 
 /** The rule a tool call's input runs into, if any. */
-export function blockedTool(tool: string, input: Input, rules: readonly Rule[]): string | undefined {
+export function blockedTool(tool: string, input: Input, block: Block): string | undefined {
   for (const key of PATH_KEYS) {
     const v = input[key]
     if (typeof v === 'string' && v) {
-      const hit = blockedBy(v, rules)
+      const hit = blockedBy(v, block)
       if (hit) return hit
     }
   }
-  if (SHELLS.has(tool) && typeof input.command === 'string') return blockedText(input.command, rules, true)
-  if (typeof input.pattern === 'string' && tool === 'Glob') return blockedBy(input.pattern, rules)
+  if (SHELLS.has(tool) && typeof input.command === 'string') return blockedCommand(input.command, block)
+  if (typeof input.pattern === 'string' && tool === 'Glob') return blockedBy(input.pattern, block)
   if (typeof input.glob === 'string' && tool === 'Grep') {
     for (const glob of input.glob.split(/[\s,]+/)) {
-      const hit = glob && !glob.startsWith('!') ? blockedBy(glob, rules) : undefined
+      const hit = glob && !glob.startsWith('!') ? blockedBy(glob, block) : undefined
       if (hit) return hit
     }
   }
@@ -83,32 +146,41 @@ const anyCase = (src: string) => src.replace(/[\s,[\]{}!]/g, '?').replace(/[a-z]
  * files out. The exclusions go last: the last glob that matches a file decides,
  * and one naming a file finds it even when git ignores it.
  */
-export function grepGlob(input: Input, rules: readonly Rule[], root: string): string {
-  const path = typeof input.path === 'string' ? input.path : ''
-  const isClear = !/(^|[\\/])\.\.([\\/]|$)|^~/.test(path)
-  const base = norm(/^([\\/]|[a-z]:)/i.test(path) ? path : `${root}/${path}`).replace(/\/\.$/, '')
+export function grepGlob(input: Input, block: Block): string {
+  const base = resolvePath(typeof input.path === 'string' && input.path ? input.path : '.', block)
   const out = typeof input.glob === 'string' && input.glob.trim() ? [input.glob] : []
-  for (const r of rules) {
+  for (const r of block.rules) {
+    const path = 'name' in r ? undefined : 'tail' in r ? r.tail : r.prefix.startsWith(`${base}/`) ? r.prefix : undefined
     if ('name' in r) out.push(`!${anyCase(r.src)}`)
-    else if (!isClear || r.prefix.startsWith(`${base}/`)) out.push(`!**/${anyCase(r.prefix.slice(r.prefix.lastIndexOf('/') + 1))}`)
+    else if (path) out.push(`!**/${anyCase(path.slice(path.lastIndexOf('/') + 1))}`)
   }
   return out.join(' ')
 }
 
 /**
- * The rule some text runs into: a blocked path spelled anywhere in it, or, with
- * `words`, a word naming a blocked file (`cat .env`).
+ * The rule a command runs into: a blocked folder spelled anywhere in it, or a
+ * word that is, or leads to, a blocked file. A guard against slips: a variable
+ * or a search of a whole folder (`grep -r`) still gets by.
  */
-function blockedText(text: string, rules: readonly Rule[], words: boolean): string | undefined {
-  const t = norm(text)
-  for (const r of rules) {
-    if ('prefix' in r && t.includes(r.prefix)) return r.src
+function blockedCommand(command: string, block: Block): string | undefined {
+  const bare = command.replace(/["'`]/g, '')
+  const home = block.home?.replace(/\\/g, '/')
+  const spelled = norm(bare)
+    .replace(/(^|[\s=:(,;|&<>])\/(?:mnt\/|cygdrive\/)?([a-z])\//g, '$1$2:/')
+    .replace(HOME_IN_TEXT, (_, before: string) => `${before}${home ? resolvePath(home, {}) : '~'}`)
+  const isAtHome = spelled !== norm(bare) || (home !== undefined && spelled.includes(resolvePath(home, {})))
+  for (const r of block.rules) {
+    if ('prefix' in r && spelled.includes(r.prefix)) return r.src
   }
-  if (!words) return undefined
-  for (const word of text.split(/[\s"'`;|&<>()=]+/)) {
-    if (word && !/^[a-z]+:\/\//i.test(word)) {
-      const hit = blockedBy(word, rules)
-      if (hit) return hit
+  const words = [command.split(/[\s"'`;|&<>()=]+/), bare.split(/[\s;|&<>()=]+/)].flat()
+  for (const word of new Set(words)) {
+    if (!word || /^[a-z]+:\/\//i.test(word)) continue
+    const hit = blockedBy(word, block) ?? blockedGlob(word, block)
+    if (hit) return hit
+    // `cd ~ && cat .aws/credentials`
+    if (isAtHome && block.home && !/^[\\/]|^[a-z]:/i.test(word)) {
+      const there = blockedBy(word, { ...block, root: block.home })
+      if (there) return there
     }
   }
   return undefined
@@ -118,20 +190,20 @@ function blockedText(text: string, rules: readonly Rule[], words: boolean): stri
  * What already in the conversation (API messages) touches a blocked path: tool
  * calls on one, and a blocked directory spelled out anywhere. Each rule once.
  */
-export function blockedInHistory(messages: unknown, rules: readonly Rule[]): string[] {
+export function blockedInHistory(messages: unknown, block: Block): string[] {
   const hits = new Set<string>()
   const walk = (v: unknown) => {
     if (Array.isArray(v)) return v.forEach(walk)
     if (!v || typeof v !== 'object') return
     const o = v as Input
     if (o.type === 'tool_use' && typeof o.name === 'string' && o.input && typeof o.input === 'object') {
-      const hit = blockedTool(o.name, o.input as Input, rules)
+      const hit = blockedTool(o.name, o.input as Input, block)
       if (hit) hits.add(hit)
     }
     Object.values(o).forEach(walk)
   }
   walk(messages)
-  const hit = blockedTextAll(JSON.stringify(messages ?? null), rules)
+  const hit = blockedTextAll(JSON.stringify(messages ?? null), block.rules)
   hit.forEach(h => hits.add(h))
   return [...hits]
 }
