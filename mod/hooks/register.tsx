@@ -22,6 +22,7 @@ import {
   unopened,
   handedBack,
   warningPrompt,
+  withSizes,
 } from './scan'
 import { daysToReset, isWide, MONTHLY, percentLeft, perDay, RING, ringSvg } from './view'
 import type { Route, RulesInfo, ScanView, Switch } from '../types'
@@ -402,14 +403,19 @@ async function planTarget($: $, target: string): Promise<string | undefined> {
   if (!(await loadCred($))) return `bhop: Ajou 키가 없습니다. 먼저 ${LOGIN}을 실행해 주십시오.`
   const root = await $.session.root()
   let listed
+  let sized
+  let tracked
   try {
-    listed = await $.process.run(['git', 'ls-files', '-z', '--format=%(objectmode) %(objectsize)%x09%(path)', '--', target], { cwd: root })
+    listed = await $.process.run(['git', 'ls-files', '-s', '-z', '--', target], { cwd: root })
+    tracked = parseListing(listed.stdout)
+    sized = await $.process.run(['git', 'cat-file', '--batch-check=%(objectsize)'], { cwd: root, stdin: tracked.map(f => `${f.id}\n`).join('') })
   } catch {
     return 'bhop: git을 실행하지 못했습니다.'
   }
-  if (listed.exitCode !== 0) return 'bhop: 파일 목록을 읽지 못했습니다. git 저장소(git 2.38 이상)의 폴더나 파일을 지정해 주십시오.'
+  if (listed.exitCode !== 0 || sized.exitCode !== 0) return 'bhop: 파일 목록을 읽지 못했습니다. git 저장소의 폴더나 파일을 지정해 주십시오.'
+  if (listed.isStdoutTruncated) return 'bhop: 파일이 너무 많습니다. /bhop scan src처럼 폴더를 지정해 주십시오.'
   const block = await loadBlock($)
-  const plan = planScan(target, parseListing(listed.stdout), p => blockedBy(`${root}/${p}`, block) !== undefined)
+  const plan = planScan(target, withSizes(tracked, sized.stdout), p => blockedBy(`${root}/${p}`, block) !== undefined)
   if (!plan.files) return 'bhop: 분석할 소스 파일이 없습니다. git이 추적하는 파일만 봅니다.'
   if (plan.groups.length > GROUPS_MAX) {
     return `bhop: 범위가 너무 넓습니다(파일 ${plan.files}개, 예상 ${estimate(plan).join('~')}크레딧). /bhop scan src처럼 폴더를 지정해 주십시오.`

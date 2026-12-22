@@ -3,13 +3,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { candidates, estimate, FILE_MAX, FINDINGS_MAX, GROUP_BYTES, isInside, outsideRoot, parseAnswer, parseListing, planScan, reportPrompt, unopened, groupPrompt, handedBack, warningPrompt } from '../hooks/scan.ts'
+import { candidates, estimate, FILE_MAX, FINDINGS_MAX, GROUP_BYTES, isInside, outsideRoot, parseAnswer, parseListing, planScan, reportPrompt, unopened, groupPrompt, handedBack, warningPrompt, withSizes } from '../hooks/scan.ts'
 
 const never = () => false
 
 test('the listing drops links, submodules and files above the root', () => {
-  const out = ['100644 10\tsrc/a.ts', '120000 5\tlink.ts', '160000 -\tsub', '100644 7\t../up.ts', '100755 3\t공백 있는.sh', ''].join('\0')
-  assert.deepEqual(parseListing(out), [{ path: 'src/a.ts', bytes: 10 }, { path: '공백 있는.sh', bytes: 3 }])
+  const out = ['100644 a1 0\tsrc/a.ts', '120000 b2 0\tlink.ts', '160000 c3 0\tsub', '100644 d4 0\t../up.ts', '100755 e5 0\t공백 있는.sh', '100644 f1 1\tm.ts', '100644 f2 2\tm.ts', ''].join('\0')
+  const files = parseListing(out)
+  assert.deepEqual(files.map(f => f.path), ['src/a.ts', '공백 있는.sh', 'm.ts'])
+  assert.deepEqual(withSizes(files, '10\n3\n'), [{ path: 'src/a.ts', bytes: 10 }, { path: '공백 있는.sh', bytes: 3 }, { path: 'm.ts', bytes: 0 }])
 })
 
 test('the plan keeps source, and counts what it leaves out', () => {

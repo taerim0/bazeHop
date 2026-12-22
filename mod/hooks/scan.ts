@@ -31,18 +31,27 @@ const SOURCE = /\.(?:[cm]?[jt]sx?|vue|svelte|py|rb|php|java|kt|kts|scala|go|rs|c
 const NAMED = /(?:^|\/)(?:Dockerfile[^/]*|Makefile|Jenkinsfile|nginx\.conf|\.htaccess)$/i
 const GENERATED = /(?:^|\/)(?:node_modules|vendor|third_party|dist|build|out|target|coverage|__snapshots__|\.next|\.venv|venv)\/|\.min\.(?:js|css)$|(?:^|\/)(?:package-lock|npm-shrinkwrap|composer\.lock|Pipfile\.lock)[^/]*$|\.lock$|-lock\.(?:json|ya?ml)$|\.(?:pb|g|generated)\.[a-z]+$/i
 
+/** One tracked file: its content's id in git, and its path under the project root. */
+export type Tracked = { id: string; path: string }
+
 /**
- * The files of `git ls-files -z --format=<mode> <size>TAB<path>`. Links are left
- * out: one may lead out of the project.
+ * The files of `git ls-files -s -z`. Links are left out, since one may lead out
+ * of the project, and so are submodules. (`ls-files --format` could give the
+ * sizes too, but git 2.39 knows no `objectsize` there.)
  */
-export function parseListing(out: string): ScanFile[] {
-  const files: ScanFile[] = []
+export function parseListing(out: string): Tracked[] {
+  const files = new Map<string, Tracked>()
   for (const row of out.split('\0')) {
-    const m = /^(\d+) (\d+)\t(.+)$/s.exec(row)
-    if (!m || m[1] === '120000' || m[3]!.startsWith('../')) continue
-    files.push({ path: m[3]!, bytes: Number(m[2]) })
+    const m = /^100\d{3} ([0-9a-f]+) \d\t(.+)$/s.exec(row)
+    if (m && !m[2]!.startsWith('../')) files.set(m[2]!, { id: m[1]!, path: m[2]! })
   }
-  return files
+  return [...files.values()]
+}
+
+/** `files` with their sizes, one line each, of `git cat-file --batch-check=%(objectsize)`. */
+export function withSizes(files: readonly Tracked[], out: string): ScanFile[] {
+  const sizes = out.split('\n')
+  return files.map((f, i) => ({ path: f.path, bytes: Number.parseInt(sizes[i] ?? '', 10) || 0 }))
 }
 
 /**

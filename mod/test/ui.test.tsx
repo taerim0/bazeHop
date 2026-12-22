@@ -13,14 +13,14 @@ const PANE = {
 const SURFACES = ['terminal', 'desktop'] as const
 
 /** Stands for the engine: a key in the env, an empty disk, a gateway with credit. */
-function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unknown; listing?: string; isSpawnRefused?: boolean } = {}) {
+function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unknown; listing?: string; sizes?: string; isSpawnRefused?: boolean } = {}) {
   const env: Record<string, string | undefined> = { BAZE_API_KEY: opts.key, BAZE_API_BASE: 'http://gw.test', HOME: '/home/u' }
   const seen = { opened: 0, saved: opts.saved, isOnline: true, remaining: 7000, spawned: [] as any[] }
   on('env.get', (_: unknown, e: { name: string }) => ({ value: env[e.name] }))
   on('fs.read', () => ({ value: '' }))
   on('session.root', () => ({ value: '/proj' }))
   on('http.fetch', () => ({ value: { ok: seen.isOnline, status: seen.isOnline ? 200 : 500, headers: {}, text: JSON.stringify({ total: { remaining: seen.remaining } }) } }))
-  on('process.run', () => ({ value: { exitCode: 0, stdout: opts.listing ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('process.run', (_: unknown, e: any) => ({ value: { exitCode: 0, stdout: (JSON.stringify(e).includes('cat-file') ? opts.sizes : opts.listing) ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
   on('agent.spawn', (_: unknown, e: any) => {
     seen.spawned.push(e)
     if (opts.isSpawnRefused) return { deny: 'no' }
@@ -267,10 +267,11 @@ test('refresh reads the balance again; a failed read keeps the last figure', asy
   await pane.unmount()
 })
 
-const LISTING = ['100644 90000\tsrc/a.ts', '100644 90000\tsrc/b.ts', '100644 10\t.env', ''].join('\0')
+const LISTING = ['100644 a1 0\tsrc/a.ts', '100644 b2 0\tsrc/b.ts', '100644 c3 0\t.env', ''].join('\0')
+const SIZES = '90000\n90000\n10\n'
 
 test('/bhop scan asks in the pane; cancel sends nothing', async ($, on) => {
-  const seen = engine(on, { key: 'K', listing: LISTING })
+  const seen = engine(on, { key: 'K', listing: LISTING, sizes: SIZES })
   expect((await $.command.run({ command: 'bhop', args: 'scan src' })).text).toContain('시작을 누르기 전에는')
   expect(seen.opened).toBe(1)
   for (const surface of SURFACES) {
@@ -288,7 +289,7 @@ test('/bhop scan asks in the pane; cancel sends nothing', async ($, on) => {
 })
 
 test('시작 starts one scanner a group and shows the progress; 중지 stops it', async ($, on) => {
-  const seen = engine(on, { key: 'K', listing: LISTING })
+  const seen = engine(on, { key: 'K', listing: LISTING, sizes: SIZES })
   await $.command.run({ command: 'bhop', args: 'scan' })
   const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await pane.press({ key: 'scan-start' })
@@ -302,7 +303,7 @@ test('시작 starts one scanner a group and shows the progress; 중지 stops it'
 })
 
 test('a scan whose agents all fail does not read as a clean one', async ($, on) => {
-  engine(on, { key: 'K', listing: LISTING, isSpawnRefused: true })
+  engine(on, { key: 'K', listing: LISTING, sizes: SIZES, isSpawnRefused: true })
   await $.command.run({ command: 'bhop', args: 'scan --yes' })
   const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await pane.find({ type: 'Text', text: /분석하지 못했습니다/ })).toBeDefined()
