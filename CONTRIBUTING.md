@@ -59,10 +59,11 @@ ci/node-version
 CI가 PR마다 돌린다. 로컬에서 먼저 돌리려면:
 
 ```sh
-node --test mod/test/gateway.unit.mjs mod/test/guard.unit.mjs     # 단위
+node --test mod/test/gateway.unit.mjs mod/test/guard.unit.mjs mod/test/view.unit.mjs  # 단위
 claude plugin test mod                                             # UI (아래 줄, 패널, ON 확인)
 CLAUDE_BIN=<Claude Code 2.1.334 이상> node mod/test/e2e.mjs         # 가짜 서버 e2e
 claude plugin validate mod                                         # 모드 검증
+claude plugin validate .                                           # 마켓플레이스 파일 검증
 ```
 
 실제 Ajou 게이트웨이로 시험할 땐 본인 키만 쓴다. 키, 개인 경로, 개인 저장소 이름은 커밋하지 않는다.

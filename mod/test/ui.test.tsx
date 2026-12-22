@@ -48,7 +48,7 @@ test('the footer item says where requests go and opens the pane', async ($, on) 
   const seen = engine(on, { key: 'K' })
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...FOOTER, surface })
-    expect((await ui.find({ type: 'Text', text: /bhop/ }))?.text).toContain('OFF · 개인 계정')
+    expect((await ui.find({ type: 'Text', text: /bhop/ }))?.text).toContain('bhop')
     await ui.press({ key: 'bhop' })
     await ui.unmount()
   }
@@ -59,11 +59,14 @@ test('the pane ON button routes to Ajou and shows the balance; OFF turns it back
   engine(on, { key: 'K' })
   const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await pane.press({ key: 'power' })
-  expect((await pane.find({ type: 'Text', text: /7,000/ }))?.text).toContain('7,000 / 8,000')
-  expect(await footerLine($)).toContain('ON · Ajou · 7,000')
+  expect((await pane.find({ type: 'Text', text: /7,000/ }))?.text).toBe('7,000')
+  expect(await pane.find({ type: 'Text', text: /8,000 중 87% 남음/ })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: /28일 뒤 초기화 · 하루 250씩/ })).toBeDefined()
+  expect(await footerLine($)).toContain('bhop 87%')
 
   await pane.press({ key: 'power' })
-  expect(await footerLine($)).toContain('OFF · 개인 계정')
+  expect(await footerLine($)).not.toContain('%')
+  expect(await pane.find({ type: 'Text', text: /개인 계정 사용 중/ })).toBeDefined()
   expect(await pane.find({ type: 'Text', text: /ON → Ajou/ })).toBeDefined()
   expect(await pane.find({ type: 'Text', text: /OFF → 개인/ })).toBeDefined()
   await pane.unmount()
@@ -73,7 +76,7 @@ test('without a key the ON button leaves bhop off', async ($, on) => {
   engine(on)
   const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await pane.press({ key: 'power' })
-  expect(await footerLine($)).toContain('OFF')
+  expect(await footerLine($)).not.toContain('%')
   await pane.unmount()
 })
 
@@ -88,11 +91,11 @@ test('ON with a blocked path in the conversation asks in the pane; no stays off'
   expect(await pane.find({ key: 'yes' })).toBeUndefined()
   await pane.press({ key: 'power' })
   expect((await pane.find({ type: 'Text', text: /차단 경로/ }))?.text).toContain('.env')
-  expect(await footerLine($)).toContain('OFF')
+  expect(await footerLine($)).not.toContain('%')
 
   await pane.press({ key: 'no' })
   expect(await pane.find({ key: 'yes' })).toBeUndefined()
-  expect(await footerLine($)).toContain('OFF')
+  expect(await footerLine($)).not.toContain('%')
   await pane.unmount()
 })
 
@@ -101,7 +104,7 @@ test('the pane question: yes turns it on', async ($, on) => {
   const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await pane.press({ key: 'power' })
   await pane.press({ key: 'yes' })
-  expect(await footerLine($)).toContain('ON · Ajou')
+  expect(await footerLine($)).toContain('87%')
   expect(await pane.find({ key: 'yes' })).toBeUndefined()
   await pane.unmount()
 })
@@ -111,11 +114,11 @@ test('/bhop on with a blocked path opens the pane and stays off; on force turns 
   const asked = await $.command.run({ command: 'bhop', args: 'on' })
   expect(asked.text).toContain('아직 켜지 않았습니다')
   expect(seen.opened).toBe(1)
-  expect(await footerLine($)).toContain('OFF')
+  expect(await footerLine($)).not.toContain('%')
 
   const forced = await $.command.run({ command: 'bhop', args: 'on force' })
   expect(forced.text).toContain('bhop ON')
-  expect(await footerLine($)).toContain('ON · Ajou')
+  expect(await footerLine($)).toContain('87%')
 })
 
 test('while on, a tool call on a blocked path is refused; others pass', async ($, on) => {
@@ -133,4 +136,23 @@ test('while off, blocked paths are not refused', async ($, on) => {
   on('tool.call', () => ({ result: { text: 'ran' } }))
   const ran: any = await $.tool.call({ tool: 'Read', file_path: '/proj/.env' })
   expect(ran.deny).toBeUndefined()
+})
+
+test('the pane draws on each surface, warns only when no baze.md is there', async ($, on) => {
+  engine(on, { key: 'K' })
+  await $.command.run({ command: 'bhop', args: 'on' })
+  for (const surface of SURFACES) {
+    const pane = await $.ui.mount({ ...PANE, surface })
+    expect(await pane.find({ type: 'Text', text: /Ajou로 보내는 중/ })).toBeDefined()
+    expect(await pane.find({ type: 'Text', text: /baze\.md가 없어/ })).toBeDefined()
+    await pane.unmount()
+  }
+})
+
+test('opening the pane while off reads the balance', async ($, on) => {
+  engine(on, { key: 'K' })
+  await $.command.run({ command: 'bhop', args: 'panel' })
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Text', text: /^7,000$/ })).toBeDefined()
+  await pane.unmount()
 })
