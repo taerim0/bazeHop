@@ -31,6 +31,9 @@ export type ScanView = {
   problem: string | null
 }
 
+/** A model Ajou serves to Claude Code; prices are credits per 1,000 tokens. */
+export type Model = { id: string; name: string; input: number | null; output: number | null }
+
 declare module 'claude-code' {
   interface PluginState {
     bazehop: {
@@ -45,6 +48,10 @@ declare module 'claude-code' {
       mode: 'ajou-first' | 'subagents' | 'subagents-auto'
       /** Blocked paths an ON press or a mode change found, awaiting the pane's answer. */
       confirm: string[] | null
+      /** The model for subagents that name none; null leaves it to the engine. */
+      subagentModel: string | null
+      /** What Ajou serves to Claude Code, once asked. */
+      models: Model[]
     }
   }
 }

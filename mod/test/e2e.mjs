@@ -54,6 +54,11 @@ function server(name, answer) {
         res.writeHead(200, { 'content-type': 'application/json' })
         return res.end(JSON.stringify({ total: { remaining: (answer.recovers && log.length ? 5000 : answer.balance) ?? 5000 } }))
       }
+      if (req.url.endsWith('/gateway/models/')) {
+        const row = id => ({ id, type: 'llm', endpoints: ['/v1/gateway/claude/v1/messages/'], pricing: { input: 1, output: 5 } })
+        res.writeHead(200, { 'content-type': 'application/json' })
+        return res.end(JSON.stringify({ data: (answer.models ?? ['claude-sonnet-5-6', 'claude-haiku-5-5']).map(row) }))
+      }
       if (!req.url.includes('/messages') || req.url.includes('count_tokens')) {
         res.writeHead(200, { 'content-type': 'application/json' })
         return res.end('{"input_tokens":1,"data":[]}')
@@ -371,6 +376,29 @@ job(async () => {
   const r = await scenario('unsafe', {}, ['/bhop on', `what is ${PRIVATE_LABEL}`, 'two'])
   check('a request kept from Ajou goes to personal, and is told once', r.gw.length === 0 && r.personal.length > 1 && r.toasts.filter(t => t.includes('개인 지침 표시')).length === 1, JSON.stringify(r.toasts))
 })
+
+// 6a. the model picked for subagents
+{
+  const agent = more => ({ description: 'probe', prompt: AGENT_TASK, subagent_type: 'general-purpose', ...more })
+  const mine = { '.claude/agents/mine.md': '---\nname: mine\ndescription: a test agent\nmodel: haiku\n---\nDo it.\n' }
+  const modelsOf = log => log.map(q => JSON.parse(q.body)).filter(b => JSON.stringify(b).includes(AGENT_TASK) && !JSON.stringify(b).includes(MAIN_SECRET)).map(b => b.model)
+  const start = ['/bhop mode subagents', '/bhop model sonnet 5.6', '/bhop on', MAIN_SECRET]
+  const went = (_, gw) => gw.length > 0
+  job(async () => {
+    const r = await scenario('model', {}, start, { spawns: [agent()] }, {}, went)
+    check('model: a subagent that names none gets the picked one', modelsOf(r.gw).length > 0 && modelsOf(r.gw).every(m => m === 'claude-sonnet-5-6'), JSON.stringify([modelsOf(r.gw), r.results]))
+    check('model: the main conversation keeps its own', r.personal.some(q => q.body.includes(MAIN_SECRET)) && r.personal.every(q => !JSON.parse(q.body).model.includes('sonnet')), JSON.stringify(r.personal.map(q => JSON.parse(q.body).model)))
+  })
+  job(async () => {
+    const [named, own] = await Promise.all([agent({ model: 'haiku' }), agent({ subagent_type: 'mine' })].map(a => scenario('model kept', {}, start, { spawns: [a] }, mine, went)))
+    check('model: one the call names stays', modelsOf(named.gw).length > 0 && modelsOf(named.gw).every(m => m.includes('haiku')), JSON.stringify(modelsOf(named.gw)))
+    check("model: a person's own agent keeps its definition's", modelsOf(own.gw).length > 0 && modelsOf(own.gw).every(m => m.includes('haiku')), JSON.stringify(modelsOf(own.gw)))
+  })
+  job(async () => {
+    const r = await scenario('model off', {}, ['/bhop model sonnet 5.6', MAIN_SECRET], { spawns: [agent()] }, {}, p => modelsOf(p).length > 0)
+    check('model: nothing changes while off', r.gw.length === 0 && modelsOf(r.personal).length > 0 && modelsOf(r.personal).every(m => m.includes('haiku')), JSON.stringify(modelsOf(r.personal)))
+  })
+}
 
 // 6b. a project folder that is no repository but holds some
 {

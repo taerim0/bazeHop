@@ -3,6 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import { bazeRules, gatewayBody, gatewayHeaders, scrub } from './gateway'
 import { blockedBy, blockedInHistory, blockedTool, type Block, grepGlob, parseRules, PATH_KEYS, resolvePath } from './guard'
+import { findModel, modelName, parseModelId, parseModels, priceText, takesPick, type Model } from './models'
 import { agentOf, DEFAULT_MODE, goesToAjou, GUIDE, GUIDE_END, guideChange, mainStaysPersonal, MODES, parseMode, READER, READER_TYPE, startsClean, type Mode } from './mode'
 import {
   AT_ONCE,
@@ -56,6 +57,11 @@ const rules = atom({ plugin: 'bazehop', key: 'rules' } as const, null as RulesIn
 const mode = atom({ plugin: 'bazehop', key: 'mode' } as const, DEFAULT_MODE as Mode)
 /** Blocked paths an ON press or a mode change found in the conversation, awaiting the pane's answer. */
 const confirm = atom({ plugin: 'bazehop', key: 'confirm' } as const, null as string[] | null)
+
+/** The model for subagents that name none; null leaves it to the engine. */
+const pickedModel = atom({ plugin: 'bazehop', key: 'subagentModel' } as const, null as string | null)
+/** What Ajou serves to Claude Code, once asked. */
+const models = atom({ plugin: 'bazehop', key: 'models' } as const, [] as Model[])
 
 /** `/bhop scan` as the pane shows it; the run itself is in memory. */
 const scan = atom({ plugin: 'bazehop', key: 'scan' } as const, null as ScanView | null)
@@ -197,6 +203,9 @@ async function loadRules($: $): Promise<string | undefined> {
 
 const fmt = (n: number) => Math.round(n).toLocaleString('en-US')
 const MODE_KEY = 'mode'
+const MODEL_KEY = 'subagent-model'
+/** The pane's word for no pick; no model id looks like it. */
+const NO_PICK = 'none'
 const PANE = 'bazehop'
 const LOGIN = '`npx @mindlogic-ai/baze login`'
 
@@ -312,6 +321,59 @@ async function refreshBalance($: $) {
   }
 }
 
+/** Asks Ajou for its models, once a session; `again` asks anew. */
+async function refreshModels($: $, again = false): Promise<void> {
+  if (!again && (await read($, models)).length) return
+  const cred = await loadCred($)
+  if (!cred) return
+  try {
+    const res = await $.http.fetch(`${gateway(cred)}/models/`, { headers: { authorization: `Bearer ${cred.key}` }, timeoutMs: 15000 })
+    const list = res.ok ? parseModels(res.text) : []
+    if (list.length) await update($, models, () => list)
+  } catch {
+    // offline: keep the last list
+  }
+}
+
+/** Picks the subagents' model, for later sessions too; the message to show. */
+async function setModel($: $, id: string | null): Promise<string> {
+  await update($, pickedModel, () => id)
+  const said = id === null ? 'bhop 서브에이전트 모델: 그대로. Claude나 에이전트 설정이 정한 모델을 씁니다.' : `bhop 서브에이전트 모델: ${modelName(id)}. Ajou로 보내는 새 서브에이전트 중 모델을 따로 정하지 않은 것에 씁니다.`
+  try {
+    await $.store.set(MODEL_KEY, id ?? NO_PICK)
+  } catch {
+    return `${said} 저장하지 못해 이 세션에만 적용됩니다.`
+  }
+  return said
+}
+
+/** `/bhop model [이름]`; the message to show. */
+async function modelCommand($: $, typed: string): Promise<string> {
+  await refreshModels($)
+  const list = await read($, models)
+  if (typed === NO_PICK || typed === '그대로') return setModel($, null)
+  if (typed) {
+    const found = findModel(typed, list)
+    if (found) return setModel($, found.id)
+  }
+  const now = await read($, pickedModel)
+  if (!list.length) return 'bhop: Ajou의 모델 목록을 가져오지 못했습니다. 잠시 뒤 다시 해 주십시오.'
+  const rows = list.map(m => `\n- ${m.name}${priceText(m) && ` · ${priceText(m)}`}${m.id === now ? ' (선택됨)' : ''}`).join('')
+  return `${typed ? `bhop: ${typed} 모델은 목록에 없습니다.` : `bhop 서브에이전트 모델: ${now === null ? '그대로' : modelName(now)}`}\n/bhop model <이름>으로 고르고, /bhop model ${NO_PICK}으로 되돌립니다. 숫자는 1,000토큰당 입력/출력 크레딧입니다.${rows}`
+}
+
+/**
+ * The picked model for an agent about to start, where it is one to change. One
+ * the gateway has dropped is not used: the request would end up personal.
+ */
+async function modelFor($: $, e: Parameters<typeof takesPick>[0] & Parameters<typeof startsClean>[0]): Promise<string | undefined> {
+  const id = await read($, pickedModel)
+  if (id === null || !takesPick(e, READER_TYPE) || !startsClean(e)) return undefined
+  if (!(await read($, isOn)) || (await read($, route)).kind !== 'ajou') return undefined
+  const list = await read($, models)
+  return list.length && !list.some(m => m.id === id) ? undefined : id
+}
+
 function startPoll($: $) {
   poll?.cancel()
   poll = $.clock.every(POLL_MS, () => refreshBalance($))
@@ -339,7 +401,7 @@ async function turnOn($: $, force = false): Promise<string> {
   await update($, route, () => ({ kind: 'ajou' }) as Route)
   await logSwitch($, mainStaysPersonal(m) ? 'ON → 서브에이전트만 Ajou' : 'ON → Ajou')
   startPoll($)
-  await Promise.all([refreshBalance($), refreshRules($)])
+  await Promise.all([refreshBalance($), refreshRules($), refreshModels($)])
   if (mainStaysPersonal(m)) return 'bhop ON: 지금부터 시작하는 서브에이전트의 요청만 Ajou 크레딧으로 보냅니다. 메인 대화는 개인 계정을 사용합니다.'
   return 'bhop ON: 이 세션의 모델 요청을 Ajou 크레딧으로 보냅니다. 소진되면 개인 계정으로 넘어갑니다. 이미 대화에 있는 내용도 Ajou로 전송됩니다.'
 }
@@ -422,8 +484,14 @@ async function pickMode($: $, value: string) {
   if (!(await read($, confirm))) $.ui.toast(said)
 }
 
+async function pickModel($: $, value: string) {
+  const id = value === NO_PICK ? null : parseModelId(value)
+  if (id === undefined || id === (await read($, pickedModel))) return
+  $.ui.toast(await setModel($, id))
+}
+
 async function openPane($: $) {
-  await Promise.all([refreshRules($), refreshBalance($)])
+  await Promise.all([refreshRules($), refreshBalance($), refreshModels($)])
   await $.ui.open({ id: PANE, title: 'bazehop' })
 }
 
@@ -682,8 +750,8 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'bhop',
-      description: 'bazehop: Ajou 크레딧을 먼저 사용합니다 (on | off | mode | scan | status | panel)',
-      argumentHint: 'on | off | mode ajou-first|subagents|subagents-auto | scan [경로] | status | panel',
+      description: 'bazehop: Ajou 크레딧을 먼저 사용합니다 (on | off | mode | model | scan | status | panel)',
+      argumentHint: 'on | off | mode ajou-first|subagents|subagents-auto | model [이름] | scan [경로] | status | panel',
     })
     try {
       await $.agent.register(READER)
@@ -699,10 +767,13 @@ export const register: Register = on => {
     if (!(await read($, isOn))) {
       const saved = parseMode(await $.store.get(MODE_KEY).catch(() => undefined))
       if (saved) await update($, mode, () => saved)
+      const id = parseModelId(await $.store.get(MODEL_KEY).catch(() => undefined))
+      if (id) await update($, pickedModel, () => id)
     }
     if (await read($, isOn)) {
       startPoll($)
       void refreshBalance($)
+      void refreshModels($)
     }
     return started
   })
@@ -727,14 +798,16 @@ export const register: Register = on => {
       if (await read($, confirm)) await openPane($)
       return { text }
     }
+    if (arg === 'model' || arg.startsWith('model ')) return { text: await modelCommand($, arg.slice('model '.length).trim()) }
     if (arg === '' || arg === 'status') {
       if (await read($, isOn)) await refreshBalance($)
       const info = await refreshRules($)
+      const picked = await read($, pickedModel)
       const b = await read($, balance)
       const where = whereText(await read($, isOn), await read($, route), await read($, mode))
-      return { text: `bhop ${where}${b === null ? '' : ` · Ajou 잔액 ${fmt(b)}`}\nbaze.md: ${rulesText(info)} (${info.common ?? '?'})` }
+      return { text: `bhop ${where}${b === null ? '' : ` · Ajou 잔액 ${fmt(b)}`}\n서브에이전트 모델: ${picked === null ? '그대로' : modelName(picked)}\nbaze.md: ${rulesText(info)} (${info.common ?? '?'})` }
     }
-    return { text: '사용법: /bhop on | off | mode | scan | status | panel' }
+    return { text: '사용법: /bhop on | off | mode | model | scan | status | panel' }
   })
 
   // One item in the footer under the prompt, beside the engine's own labels;
@@ -770,6 +843,9 @@ export const register: Register = on => {
     const b = await read($, balance)
     const info = await read($, rules)
     const log = await read($, switches)
+    const picked = await read($, pickedModel)
+    const list = await read($, models)
+    const pickedRow = list.find(x => x.id === picked)
     const ask = await read($, confirm)
     const s = await read($, scan)
     const now = await $.clock.now()
@@ -790,7 +866,7 @@ export const register: Register = on => {
     )
     const resetIn = days === 1 ? '내일' : `${days}일 뒤`
     const power = <Button key="power" variant={!wide && !on_ ? 'primary' : 'secondary'} label={on_ ? '끄기' : '켜기'} onPress={() => togglePower($)} />
-    const refresh = <Button key="refresh" plain dimColor label="새로고침" onPress={() => Promise.all([refreshBalance($), refreshRules($)])} />
+    const refresh = <Button key="refresh" plain dimColor label="새로고침" onPress={() => Promise.all([refreshBalance($), refreshRules($), refreshModels($, true)])} />
     const reset = (
       <Box flexDirection="column">
         <Box flexDirection="row" justifyContent="space-between" alignItems="center">
@@ -853,6 +929,30 @@ export const register: Register = on => {
           onSelect={value => pickMode($, value)}
         />
         <Text size="caption" dimColor>{MODES.find(x => x.value === m)?.about}</Text>
+        <Box flexDirection="column" marginTop={1}>
+          <Text size="caption" dimColor>서브에이전트 모델</Text>
+          <Select
+            key="model"
+            options={[
+              { value: NO_PICK, label: '그대로' },
+              ...(picked !== null && !pickedRow ? [{ value: picked, label: modelName(picked) }] : []),
+              ...list.map(x => ({ value: x.id, label: priceText(x) ? `${x.name} · ${priceText(x)}` : x.name })),
+            ]}
+            value={picked ?? NO_PICK}
+            onSelect={value => pickModel($, value)}
+          />
+          {picked !== null && list.length > 0 && !pickedRow ? (
+            <Text size="caption" color="warning">Ajou 목록에 없는 모델이라 적용하지 않습니다.</Text>
+          ) : (
+            <Text size="caption" dimColor>
+              {list.length === 0
+                ? '모델 목록을 가져오지 못했습니다. 새로고침을 눌러 주십시오.'
+                : picked === null
+                  ? 'Claude나 에이전트 설정이 정한 모델을 씁니다. 숫자는 1,000토큰당 입력/출력 크레딧입니다.'
+                  : 'Ajou로 보내는 새 서브에이전트 중 모델을 따로 정하지 않은 것에 씁니다.'}
+            </Text>
+          )}
+        </Box>
         {info && !info.hasCommon && !info.hasProject && (
           <Box marginTop={1}>
             <Text size="caption" color="warning">baze.md가 없어 Ajou 요청이 규칙 없이 전송됩니다.</Text>
@@ -1009,7 +1109,8 @@ export const register: Register = on => {
     }
     const agents = cleanAgents
     const covered = startsClean(e) && (await sendsSubagents($))
-    const started = await next(e)
+    const model = await modelFor($, e)
+    const started = await next(model ? { ...e, model } : e)
     // Turned off or changed meanwhile, `cleanAgents` is another set by now.
     if (covered && started.agentId) agents.add(started.agentId)
     return started
