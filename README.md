@@ -2,12 +2,29 @@
 
 아주대 BAZE(FactChat) 크레딧을 Claude 앱 안에서 먼저 쓰고, 떨어지면 개인 계정으로 이어 쓰는 Claude Code 모드. 명령은 `/bhop`.
 
-> **비공식 도구다.** Mindlogic·아주대와 관계없다. 개발 중이며 아직 설치 안내는 없다.
+> **비공식 도구다.** Mindlogic·아주대와 관계없다. 개발 중이다.
 
 - 설계: [DESIGN.md](DESIGN.md)
 - 기여 규칙: [CONTRIBUTING.md](CONTRIBUTING.md)
 - 키는 본인 것만 쓰고 공유하지 않는다.
 - Ajou로 간 요청은 Mindlogic 게이트웨이와 AI 제공사를 거치며, 학교 관리자가 볼 수 있다고 가정한다. 자세한 내용은 DESIGN.md 12장.
+
+## 설치
+
+Claude Code 2.1.334 이상이 필요하다. 설치해도 기본은 OFF이고, 켜기 전에는 모든 요청이 개인 계정으로 간다.
+
+1. 본인 Ajou 키로 로그인한다: `npx @mindlogic-ai/baze login`
+2. 모드를 설치한다.
+   - 터미널: `/plugin install bazehop --marketplace taerim0/bazeHop`
+   - 데스크톱 앱: 입력창 옆 + → Plugins → Add marketplace에 `taerim0/bazeHop` → Add plugin
+3. 새 세션에서 입력창 아래 `bhop` 버튼이나 `/bhop on`으로 켠다.
+
+개발할 땐 클론한 폴더를 등록한다. 설치본이 그 폴더를 직접 읽어서, 고친 뒤 `/reload-plugins`만 하면 된다.
+
+```sh
+claude plugin marketplace add <클론한 폴더>
+claude plugin install bazehop@bazehop
+```
 
 ## baze.md
 

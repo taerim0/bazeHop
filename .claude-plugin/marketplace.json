@@ -1,0 +1,11 @@
+{
+  "name": "bazehop",
+  "owner": { "name": "taerim0" },
+  "plugins": [
+    {
+      "name": "bazehop",
+      "source": "./mod",
+      "description": "Route Claude Code model requests through Ajou BAZE credits first, then fall back to your own account."
+    }
+  ]
+}

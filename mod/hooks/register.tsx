@@ -3,6 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import { bazeRules, gatewayBody, gatewayHeaders, scrub } from './gateway'
 import { blockedInHistory, blockedTool, parseRules, type Rule } from './guard'
+import { daysToReset, MONTHLY, percentLeft, perDay } from './view'
 import type { Route, RulesInfo, Switch } from '../types'
 
 // bazehop: send the engine's model requests to the Ajou BAZE gateway while
@@ -125,6 +126,21 @@ function whereText(on_: boolean, r: Route): string {
   return `ON · 개인 (Ajou 키 오류 ${r.status})`
 }
 
+/** The pane's headline. */
+function headline(on_: boolean, r: Route): string {
+  if (!on_) return '개인 계정 사용 중'
+  if (r.kind === 'ajou') return 'Ajou로 보내는 중'
+  if (r.kind === 'exhausted') return '개인으로 전환됨 · Ajou 소진'
+  if (r.kind === 'no-key') return '개인으로 전환됨 · Ajou 키 없음'
+  return `개인으로 전환됨 · Ajou 키 오류 ${r.status}`
+}
+
+/** The status dot and its color: to Ajou, on but personal, off. */
+function dotOf(on_: boolean, r: Route): { dot: string; color?: string } {
+  if (!on_) return { dot: '○' }
+  return r.kind === 'ajou' ? { dot: '●', color: 'success' } : { dot: '◐', color: 'warning' }
+}
+
 const rulesText = (i: RulesInfo | null) =>
   i ? `공통 ${i.hasCommon ? '✓' : '✗'} · 프로젝트 ${i.hasProject ? '✓' : '✗'}` : '확인 전'
 
@@ -216,7 +232,7 @@ async function answerConfirm($: $, yes: boolean) {
 }
 
 async function openPane($: $) {
-  await Promise.all([refreshRules($), (await read($, isOn)) ? refreshBalance($) : undefined])
+  await Promise.all([refreshRules($), refreshBalance($)])
   await $.ui.open({ id: PANE, title: 'bazehop' })
 }
 
@@ -266,12 +282,13 @@ export const register: Register = on => {
     const on_ = await read($, isOn)
     const r = await read($, route)
     const b = await read($, balance)
-    const dot = !on_ ? '○' : r.kind === 'ajou' ? '●' : '◐'
-    const left = on_ && b !== null ? ` · ${fmt(b)}` : ''
+    const { dot, color } = dotOf(on_, r)
+    const tail = !on_ ? '' : r.kind !== 'ajou' ? ' 개인' : b !== null ? ` ${percentLeft(b)}%` : ''
     return (
       <Box flexDirection="row">
         <Button key="bhop" plain onPress={() => openPane($)}>
-          <Text>bhop {dot} {whereText(on_, r)}{left}</Text>
+          <Text color={color}>{dot}</Text>
+          <Text> bhop{tail}</Text>
         </Button>
         <Text> </Text>
         {await next(e)}
@@ -287,6 +304,11 @@ export const register: Register = on => {
     const info = await read($, rules)
     const log = await read($, switches)
     const ask = await read($, confirm)
+    const now = await $.clock.now()
+    const days = daysToReset(now)
+    const pct = b === null ? 0 : percentLeft(b)
+    const { dot, color } = dotOf(on_, r)
+    const barRows = e.surface === 'terminal' ? 1 : 0.3
     const time = (at: number) => new Date(at).toTimeString().slice(0, 5)
     return (
       <Box flexDirection="column">
@@ -302,28 +324,47 @@ export const register: Register = on => {
             </Box>
           </Box>
         )}
-        <Text bold>{whereText(on_, r)}</Text>
-        <Text dimColor>모드: {MODE}</Text>
-        <Text> </Text>
-        <Text bold>Ajou 잔액</Text>
-        <Text>{b === null ? '조회 전' : `${fmt(b)} / 8,000 크레딧`}</Text>
-        <Text dimColor>매월 1일 8,000으로 초기화됩니다. 웹 채팅(아주LLM)도 같은 잔액을 사용합니다.</Text>
-        <Text> </Text>
-        <Text bold>baze.md (Ajou 요청에만 들어감)</Text>
-        <Text>공통 {info?.hasCommon ? '✓' : '✗'} {info?.common ?? ''}</Text>
-        <Text>프로젝트 {info?.hasProject ? '✓' : '✗'} (프로젝트 루트의 baze.md)</Text>
-        <Text> </Text>
-        <Text bold>최근 전환</Text>
-        {log.length === 0 && <Text dimColor>아직 없음</Text>}
-        {log.slice(-10).reverse().map(s => (
-          <Text key={`${s.at}-${s.text}`}>{time(s.at)}  {s.text}</Text>
-        ))}
-        <Box marginTop={1}>
-          <Button key="power" label={on_ ? 'OFF로' : 'ON으로'} onPress={() => togglePower($)} />
-          <Text> </Text>
-          <Button key="refresh" label="새로고침" onPress={() => Promise.all([refreshBalance($), refreshRules($)])} />
+        <Box flexDirection="row" justifyContent="space-between" alignItems="center">
+          <Text weight="semibold">
+            <Text color={color}>{dot}</Text> {headline(on_, r)}
+          </Text>
+          <Button key="power" label={on_ ? '끄기' : '켜기'} onPress={() => togglePower($)} />
         </Box>
-        <Text dimColor>명령: /bhop on | off | status | panel</Text>
+        <Box flexDirection="column" marginTop={1}>
+          <Box flexDirection="row" justifyContent="space-between" alignItems="flex-end">
+            <Text size="title" weight="semibold" tabular>{b === null ? '–' : fmt(b)}</Text>
+            <Text dimColor>{b === null ? '잔액을 조회하지 못했습니다' : `${fmt(MONTHLY)} 중 ${pct}% 남음`}</Text>
+          </Box>
+          <Box width="100%" height={barRows} backgroundColor={e.surface === 'terminal' ? 'userMessageBackground' : 'promptBorder'}>
+            {pct > 0 && <Box width={`${pct}%`} height={barRows} backgroundColor={pct < 10 ? 'warning' : 'success'} />}
+          </Box>
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center">
+            <Text dimColor>
+              {days === 1 ? '내일' : `${days}일 뒤`} 초기화{b !== null && b > 0 ? ` · 하루 ${fmt(perDay(b, now))}씩 쓰면 소진` : ''}
+            </Text>
+            <Button key="refresh" plain dimColor label="새로고침" onPress={() => Promise.all([refreshBalance($), refreshRules($)])} />
+          </Box>
+        </Box>
+        <Box flexDirection="row" justifyContent="space-between" marginTop={1}>
+          <Text>모드</Text>
+          <Text dimColor>{MODE}</Text>
+        </Box>
+        {info && !info.hasCommon && !info.hasProject && (
+          <Box marginTop={1}>
+            <Text color="warning">baze.md가 없어 Ajou 요청이 규칙 없이 전송됩니다.</Text>
+          </Box>
+        )}
+        {log.length > 0 && (
+          <Box flexDirection="column" marginTop={1}>
+            <Text dimColor>최근 전환</Text>
+            {log.slice(-3).reverse().map(s => (
+              <Box key={`${s.at}-${s.text}`} flexDirection="row" justifyContent="space-between">
+                <Text>{s.text}</Text>
+                <Text dimColor tabular>{time(s.at)}</Text>
+              </Box>
+            ))}
+          </Box>
+        )}
       </Box>
     )
   })
