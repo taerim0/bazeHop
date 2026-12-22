@@ -169,7 +169,13 @@ test('the pane is one column beside the chat and two under it', async ($, on) =>
       const props = { ...PANE.props, bodyColumns, scroll: { offset: 0, bodyRows } }
       const pane = await $.ui.mount({ ...PANE, props, surface })
       expect((await pane.find({ key: 'body' }))?.props?.flexDirection).toBe(direction)
+      // the balance bar stands up in the tall pane, lies down in the wide one
+      expect(await pane.find({ key: 'gauge' }) !== undefined).toBe(direction === 'column')
+      expect(await pane.find({ key: 'bar' }) !== undefined).toBe(direction === 'row')
+      // the tall pane keeps its buttons together below the figures
+      expect(await pane.find({ key: 'actions' }) !== undefined).toBe(direction === 'column')
       expect(await pane.find({ key: 'power' })).toBeDefined()
+      expect(await pane.find({ key: 'refresh' })).toBeDefined()
       expect(await pane.find({ type: 'Text', text: /Ajou 먼저/ })).toBeDefined()
       await pane.unmount()
     }
