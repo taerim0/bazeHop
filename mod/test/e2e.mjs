@@ -100,8 +100,11 @@ function run(prompts, env, files = {}, isDone = () => true, flags = [], last = u
       mkdirSync(dirname(join(cwd, path)), { recursive: true })
       writeFileSync(join(cwd, path), text)
     }
-    execFileSync('git', ['init', '-q'], { cwd })
-    execFileSync('git', ['add', '-f', '.'], { cwd, stdio: 'ignore' })
+    // `repos`: the folders that are repositories, for a project that is none itself.
+    for (const at of files['has-repos']?.split(' ').filter(Boolean) ?? ['.']) {
+      execFileSync('git', ['init', '-q'], { cwd: join(cwd, at) })
+      execFileSync('git', ['add', '-f', '.'], { cwd: join(cwd, at), stdio: 'ignore' })
+    }
   }
   const line = p => JSON.stringify({ type: 'user', message: { role: 'user', content: p } }) + '\n'
   return new Promise(ok => {
@@ -368,6 +371,30 @@ job(async () => {
   const r = await scenario('unsafe', {}, ['/bhop on', `what is ${PRIVATE_LABEL}`, 'two'])
   check('a request kept from Ajou goes to personal, and is told once', r.gw.length === 0 && r.personal.length > 1 && r.toasts.filter(t => t.includes('개인 지침 표시')).length === 1, JSON.stringify(r.toasts))
 })
+
+// 6b. a project folder that is no repository but holds some
+{
+  const none = '```json\n{"findings":[]}\n```'
+  const code = { 'in/app/src/a.js': 'NESTED_CODE\n', 'in/app/lib/b.js': 'OTHER_CODE\n' }
+  const isRead = gw => gw.some(q => q.body.includes('tool_result'))
+  job(async () => {
+    const r = await scenario('nested', { scanReads: ['in/app/src/a.js'], scanSays: none }, ['/bhop scan in/app/src --yes', 'one', 'two'], {}, { ...code, 'has-repos': 'in/app' }, (_, gw) => isRead(gw))
+    check('scan: a folder of a repository inside the project', r.gw.some(q => q.body.includes('in/app/src/a.js')) && answers(r.gw).includes('NESTED_CODE') && !r.gw.some(q => q.body.includes('lib/b.js')), JSON.stringify(r.results) + answers(r.gw))
+  })
+  job(async () => {
+    const r = await scenario('guessed', { scanSays: none }, ['/bhop scan --yes', '/bhop scan src --yes', '/bhop scan nope', '/bhop scan ../x', 'one'], {}, { ...code, 'has-repos': 'in/app' })
+    check('scan: the one repository inside is found, and asked about even with --yes', r.gw.length === 0 && r.results[0].includes('저장소 in/app을(를)') && r.results[1].includes('저장소 in/app/src을(를)'), JSON.stringify(r.results))
+    check('scan: says what it did not find, or will not leave', r.results[2].includes('nope을(를) 찾지 못') && r.results[2].includes('/bhop scan in/app') && r.results[3].includes('폴더 안만'), JSON.stringify(r.results))
+  })
+  job(async () => {
+    const r = await scenario('repos', {}, ['/bhop scan', 'one'], {}, { 'a/x.js': 'x', 'b/y.js': 'y', 'has-repos': 'a b' })
+    check('scan: of several repositories, the person picks', r.gw.length === 0 && r.results[0].includes('여럿') && r.results[0].includes('/bhop scan a\n- /bhop scan b'), JSON.stringify(r.results))
+  })
+  job(async () => {
+    const r = await scenario('no repo', {}, ['/bhop scan', '/bhop scan a.js', 'one'], {}, { 'a.js': 'x', 'has-repos': '' })
+    check('scan: no repository at all', r.gw.length === 0 && r.results.slice(0, 2).every(t => t.includes('저장소를 찾지 못했습니다')), JSON.stringify(r.results))
+  })
+}
 
 // 7. /bhop scan: scanners go to Ajou even while off, and nowhere else
 {

@@ -124,7 +124,7 @@ severity는 high, medium, low 중 하나입니다.`,
 export const SCANNER_TYPE = 'bazehop:scanner'
 
 /** A path on one line, whatever its name holds. */
-const oneLine = (path: string) => (/[\u0000-\u001f\u007f\u0085\u2028\u2029]/.test(path) ? JSON.stringify(path) : path)
+export const oneLine = (path: string) => (/[\u0000-\u001f\u007f\u0085\u2028\u2029]/.test(path) ? JSON.stringify(path) : path)
 
 export const groupPrompt = (root: string, group: readonly string[]): string =>
   `프로젝트 폴더: ${root}\n아래 파일의 취약점 후보를 찾아 주십시오. 경로는 프로젝트 폴더 기준입니다.\n\n${group.map(p => `- ${oneLine(p)}`).join('\n')}`
@@ -215,6 +215,14 @@ export function isInside(path: string, root: string): boolean {
   if (p.split('/').includes('..') || p.startsWith('~')) return false
   const isAbsolute = p.startsWith('/') || /^[a-z]:/.test(p)
   return !isAbsolute || p === base || p.startsWith(`${base}/`)
+}
+
+/** `path` as one from the project folder, `.` for that itself; undefined outside it. */
+export function fromRoot(path: string, root: string): string | undefined {
+  if (!isInside(path, root)) return undefined
+  const slashed = path.replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/^\/([a-z])\//i, '$1:/')
+  const rel = /^(?:\/|[a-z]:)/i.test(slashed) ? slashed.slice(norm(root).replace(/\/+$/, '').length) : slashed
+  return rel.split('/').filter(p => p && p !== '.').join('/') || '.'
 }
 
 /** The files of `group` no Read opened, whatever the agent says it read. */
