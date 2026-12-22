@@ -27,6 +27,8 @@ export type ScanView = {
   unread: number
   /** Why it stopped early. */
   stopped: string | null
+  /** Why an agent failed, the first one's. */
+  problem: string | null
 }
 
 declare module 'claude-code' {

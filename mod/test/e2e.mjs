@@ -15,7 +15,7 @@ const BIN = process.env.CLAUDE_BIN
 if (!BIN) throw new Error('set CLAUDE_BIN to a Claude Code 2.1.334+ binary')
 const PERSONAL_TOKEN = 'PERSONAL_TOKEN_SECRET'
 const AJOU_KEY = 'AJOU_TEST_KEY'
-const PRIVATE_LABEL = "(user's private global instructions for all projects)"
+const PRIVATE_LABEL = "(user's private " + 'global instructions for all projects)'
 const COMMON_RULE = 'COMMON_BAZE_RULE_7f3'
 const PROJECT_RULE = 'PROJECT_BAZE_RULE_9c1'
 const GLOBAL_SECRET = 'GLOBAL_CLAUDE_MD_SECRET_2b8'
@@ -312,6 +312,10 @@ job(async () => {
   job(async () => {
     const r = await scenario('scan 402', { status: 402, balance: 0 }, ['/bhop scan --yes', 'one', 'two'], {}, files)
     check('scan: 402 stops it, and never goes to personal', r.gw.length === 1 && !r.personal.some(isAgent), `${r.gw.length} requests`)
+  })
+  job(async () => {
+    const r = await scenario('scan unsafe', { scanReads: ['src/label.js'], scanSays: says([finding]) }, ['/bhop scan --yes', 'one', 'two'], {}, { 'src/label.js': `// ${PRIVATE_LABEL}\n` })
+    check('scan: a request that cannot be made safe goes nowhere', r.gw.length === 1 && !r.gw[0].body.includes(PRIVATE_LABEL) && !r.personal.some(isAgent), `${r.gw.length} requests`)
   })
   job(async () => {
     const r = await scenario('scan ask', { scanSays: says([]) }, ['/bhop scan src', 'one'], {}, files)

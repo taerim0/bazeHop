@@ -78,12 +78,13 @@ export function planScan(target: string, files: readonly ScanFile[], isBlocked: 
 }
 
 /**
- * Credits a plan may take, low and high. A guess: 3.3 bytes a token, Haiku at
- * 0.1 credits per 1,000 read and 0.5 written, files read again on each step.
+ * Credits a plan may take, low and high. Haiku costs, per 1,000 tokens, 0.125
+ * credits to read first, 0.01 to read again and 0.5 to write (fits three real
+ * runs). Guessed: 3.3 bytes a token, and what each agent writes and rereads.
  */
 export function estimate(plan: ScanPlan): [number, number] {
   const thousands = plan.bytes / 3.3 / 1000
-  return [Math.ceil(thousands * 0.1 + plan.groups.length * 0.5), Math.ceil(thousands * 0.25 + plan.groups.length * 2)]
+  return [Math.ceil(thousands * 0.125 + plan.groups.length * 2), Math.ceil(thousands * 0.25 + plan.groups.length * 8)]
 }
 
 /** The agent that reads one group. */

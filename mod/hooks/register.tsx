@@ -164,6 +164,7 @@ type Run = {
   unread: string[]
   done: number
   stopped: string | null
+  problem: string | null
 }
 let run: Run | undefined
 
@@ -380,6 +381,7 @@ const viewOf = (plan: ScanPlan, phase: ScanView['phase'], r?: Run): ScanView => 
     found: r ? candidates({ plan, results: r.results, unread: r.unread }) : 0,
     unread: r?.unread.length ?? 0,
     stopped: r?.stopped ?? null,
+    problem: r?.problem ?? null,
   }
 }
 
@@ -421,7 +423,7 @@ async function startScan($: $): Promise<void> {
     return
   }
   const root = await $.session.root()
-  const r: Run = { plan, root, next: 0, starting: 0, live: new Map(), early: new Map(), results: [], opened: new Set(), unread: [], done: 0, stopped: null }
+  const r: Run = { plan, root, next: 0, starting: 0, live: new Map(), early: new Map(), results: [], opened: new Set(), unread: [], done: 0, stopped: null, problem: null }
   run = r
   await update($, scan, () => viewOf(plan, 'run', r))
   await Promise.all(Array.from({ length: Math.min(AT_ONCE, plan.groups.length) }, () => launch($, r)))
@@ -440,6 +442,7 @@ async function launch($: $, r: Run): Promise<void> {
   } catch {
     // counted as unread below
   }
+  if (!id) r.problem ??= '에이전트를 시작하지 못함'
   if (id) scanners.add(id)
   if (id && !r.early.has(id)) {
     r.live.set(id, group)
@@ -744,7 +747,7 @@ export const register: Register = on => {
             {s.phase === 'done' && (
               <Box flexDirection="column">
                 <Text>{doneText(s)}</Text>
-                {s.unread > 0 && <Text color="warning">읽지 못한 파일 {s.unread}개{s.stopped === null ? '' : ` · ${s.stopped}`}</Text>}
+                {s.unread > 0 && <Text color="warning">읽지 못한 파일 {s.unread}개{(s.stopped ?? s.problem) === null ? '' : ` · ${s.stopped ?? s.problem}`}</Text>}
               </Box>
             )}
             <Box marginTop={1} flexDirection="row" columnGap={1}>
@@ -830,6 +833,7 @@ export const register: Register = on => {
     const r = run
     if (id === undefined || !r || !scanners.has(id)) return result
     const answer = e.reason === 'answer' ? e.answer : undefined
+    if (answer === undefined) r.problem ??= '에이전트가 오류로 끝남'
     const group = r.live.get(id)
     if (group) {
       r.live.delete(id)
@@ -862,7 +866,11 @@ export const register: Register = on => {
       if (!run || run.stopped !== null) return refused('분석이 끝났습니다.')
       const key = await loadCred($)
       const safe = key && gatewayBody(e.init?.body, new Set(await read($, connectorTools)))
-      if (!key || safe === undefined) return refused('안전하게 보낼 수 없습니다.')
+      if (!key || safe === undefined) {
+        const problem = key ? '개인 지침 표시가 섞여 있어 보내지 않음' : 'Ajou 키가 없음'
+        run.problem ??= problem
+        return refused(problem)
+      }
       const sent = await next({
         ...e,
         url: `${gateway(key)}/claude${url.pathname}${url.search}`,

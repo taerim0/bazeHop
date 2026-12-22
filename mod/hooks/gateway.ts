@@ -1,8 +1,12 @@
 // Pure request rewrites for the Ajou gateway (DESIGN.md §3.2). No engine
 // imports, so plain Node can test them (mod/test/gateway.test.ts).
 
-/** CLAUDE.md sections that must never reach the gateway (DESIGN.md §4). */
-export const PRIVATE_LABEL = "(user's private global instructions for all projects)"
+/**
+ * CLAUDE.md sections that must never reach the gateway (DESIGN.md §4). Spelled
+ * in two parts, here and in the tests: whole, a request that quotes this source
+ * would be refused as a leak.
+ */
+export const PRIVATE_LABEL = "(user's private " + 'global instructions for all projects)'
 
 type Json = Record<string, unknown>
 
