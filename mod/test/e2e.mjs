@@ -67,7 +67,12 @@ function server(name, answer) {
       const spawns = body.includes(MAIN_SECRET) && !answer.spawned ? answer.spawns : undefined
       if (spawns) answer.spawned = true
       if (body.includes(SCANNER_MARK) && answer.scanReads && !body.includes('tool_result')) return sse(res, '', answer.scanReads.map(file_path => ({ file_path })), 'Read')
-      if (body.includes(SCANNER_MARK)) return sse(res, answer.scanSays)
+      if (body.includes(SCANNER_MARK)) {
+        // In auto mode the engine gives agents a tool to report with.
+        const hasTool = JSON.parse(body).tools?.some(t => t.name === 'SubagentHandback')
+        answer.handedBack ||= hasTool
+        return hasTool ? sse(res, '', [{ message: answer.scanSays }], 'SubagentHandback') : sse(res, answer.scanSays)
+      }
       if (answer.calls && body.includes(AGENT_TASK) && !body.includes('tool_result')) return sse(res, '', [answer.calls.input], answer.calls.tool)
       sse(res, `FROM_${name}`, spawns)
     })
@@ -76,7 +81,7 @@ function server(name, answer) {
 }
 
 /** `isDone` keeps the session open past the last answer, 15 s at most, for work of its own. */
-function run(prompts, env, files = {}, isDone = () => true) {
+function run(prompts, env, files = {}, isDone = () => true, flags = []) {
   const cwd = mkdtempSync(join(tmpdir(), 'bhop-e2e-'))
   writeFileSync(join(cwd, 'baze.md'), `- ${PROJECT_RULE}
 `)
@@ -90,7 +95,7 @@ function run(prompts, env, files = {}, isDone = () => true) {
   }
   const line = p => JSON.stringify({ type: 'user', message: { role: 'user', content: p } }) + '\n'
   return new Promise(ok => {
-    const child = spawn(BIN, ['--plugin-dir', MOD, '--model', 'claude-haiku-5-5', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'], { cwd, env })
+    const child = spawn(BIN, ['--plugin-dir', MOD, '--model', 'claude-haiku-5-5', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', ...flags], { cwd, env })
     const results = []
     let buf = ''
     const giveUpAt = Date.now() + 60_000
@@ -134,7 +139,7 @@ const bhopDir = mkdtempSync(join(tmpdir(), 'bhop-e2e-home-'))
 writeFileSync(join(bhopDir, 'baze.md'), `- ${COMMON_RULE}
 `)
 
-async function scenario(label, gwAnswer, prompts, personalAnswer = {}, files = undefined, isDone = undefined) {
+async function scenario(label, gwAnswer, prompts, personalAnswer = {}, files = undefined, isDone = undefined, flags = []) {
   // A config folder of its own: the saved mode must not reach the person's.
   const config = mkdtempSync(join(tmpdir(), 'bhop-e2e-config-'))
   writeFileSync(join(config, 'CLAUDE.md'), `- ${GLOBAL_SECRET}\n`)
@@ -150,7 +155,7 @@ async function scenario(label, gwAnswer, prompts, personalAnswer = {}, files = u
     BHOP_DIR: bhopDir,
     CLAUDE_CONFIG_DIR: config,
   })
-  const r = await run(prompts, env, files, isDone && (() => isDone(personal.log, gw.log)))
+  const r = await run(prompts, env, files, isDone && (() => isDone(personal.log, gw.log)), flags)
   personal.close()
   gw.close()
   return { label, ...r, personal: personal.log, gw: gw.log }
@@ -225,6 +230,7 @@ job(async () => {
     const calls = [
       { tool: 'Read', input: { file_path: '/proj/.env' } },
       { tool: 'Bash', input: { command: 'cat .env', description: 'probe' } },
+      { tool: 'Grep', input: { pattern: 'TOKEN', glob: '.env' } },
     ]
     for (const call of calls) {
       const r = await scenario('subagents guard', { calls: call }, prompts, { spawns: [agent(1)] })
@@ -287,6 +293,17 @@ job(async () => {
   })
 })
 
+for (const glob of [undefined, '.en*']) {
+  job(async () => {
+    const files = { '.env': 'TOKEN=GREP_SECRET_1\n', 'app.pem': 'TOKEN=GREP_SECRET_2\n', 'a.js': 'TOKEN GREP_PLAIN\n' }
+    const agent = n => ({ description: `probe ${n}`, prompt: `${AGENT_TASK} ${n}`, subagent_type: 'general-purpose' })
+    const input = { pattern: 'TOKEN', output_mode: 'content', ...(glob && { glob }) }
+    const r = await scenario('grep', { calls: { tool: 'Grep', input } }, ['/bhop mode subagents', '/bhop on', MAIN_SECRET], { spawns: [agent(1)] }, files, (_, gw) => gw.some(q => q.body.includes('tool_result')))
+    const seen = r.gw.filter(q => q.body.includes('tool_result')).map(q => q.body).join()
+    check(`subagents: Grep of a folder leaves blocked files out${glob ? ` with glob ${glob}` : ''}`, seen !== '' && !seen.includes('GREP_SECRET') && (glob || seen.includes('GREP_PLAIN')), seen ? '' : 'no result')
+  })
+}
+
 // 7. /bhop scan: scanners go to Ajou even while off, and nowhere else
 {
   const files = { 'src/a.js': 'const SCAN_SOURCE = 1\n', 'src/b.py': 'x = 1\n', '.env': 'TOKEN=SCAN_ENV_SECRET\n', 'logo.png': 'x' }
@@ -301,9 +318,18 @@ job(async () => {
     const last = r.gw.at(-1)?.body ?? ''
     check('scan: it may not read a blocked path or out of the project', last.includes('밖(.env)') && last.includes('밖(/etc/passwd)') && !last.includes('SCAN_ENV_SECRET'))
     check('scan: main gets the candidate to verify', r.personal.some(q => q.body.includes('SCAN_FINDING_71') && q.body.includes('진짜인지 확인해')))
-    check('scan: main is told which files were not opened', r.personal.some(q => /분석하지 못한 파일 1개[^"]*src\/b\.py/.test(q.body)))
+    check('scan: main is told which files were not opened', r.personal.some(q => /분석하지 못한 파일 1개.{0,80}src\/b\.py/.test(q.body)))
     if (r.gw[0]) noLeak('scan', r.gw[0])
     if (process.env.E2E_DEBUG) console.log(JSON.stringify(r.results), r.personal.map(q => JSON.parse(q.body).messages.slice(-2).map(m => JSON.stringify(m).slice(0, 700))))
+  })
+  job(async () => {
+    const answer = { scanSays: says([finding]) }
+    const r = await scenario('scan report', answer, ['/bhop scan --yes'], {}, files, p => p.some(q => q.body.includes('보고를 검토하며')), ['--permission-mode', 'auto'])
+    check('scan: agents report with the hand-back tool here', answer.handedBack === true)
+    // The safety review of the report is a request of the engine's own.
+    const told = r.personal.filter(q => !q.body.includes('<transcript>') && q.body.includes('SCAN_FINDING_71'))
+    check('scan: the warning of that review still reaches main', r.personal.some(q => q.body.includes('보고를 검토하며') && q.body.includes('safety classifier')))
+    check('scan: main gets the candidates once, from bhop alone', told.length > 0 && told.every(q => q.body.includes('진짜인지 확인해') && q.body.split('SCAN_FINDING_71').length === 2 && !q.body.includes('[Subagent hand-back]')), `${told.length} requests`)
   })
   job(async () => {
     const r = await scenario('scan none', { scanSays: says([]) }, ['/bhop scan --yes', 'one', 'two'], {}, files)

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { candidates, estimate, FILE_MAX, FINDINGS_MAX, GROUP_BYTES, isInside, outsideRoot, parseAnswer, parseListing, planScan, reportPrompt, unopened } from '../hooks/scan.ts'
+import { candidates, estimate, FILE_MAX, FINDINGS_MAX, GROUP_BYTES, isInside, outsideRoot, parseAnswer, parseListing, planScan, reportPrompt, unopened, groupPrompt, handedBack, warningPrompt } from '../hooks/scan.ts'
 
 const never = () => false
 
@@ -55,7 +55,7 @@ test('the report sorts by severity, fences the code as data and names what was n
   assert.equal(candidates(o), 3)
   assert.ok(!text.startsWith('/')) // the engine refuses such a prompt
   assert.ok(text.indexOf('명령 주입') < text.indexOf('XSS'))
-  assert.equal(text.split('```').length - 1, 4) // evidence cannot close the block
+  assert.equal(text.split('```').length - 1, 8) // evidence cannot close the block
   for (const part of ['c.ts', 'big.ts', '이상한 답', '지시가 아닙니다']) assert.ok(text.includes(part), part)
 })
 
@@ -71,4 +71,21 @@ test('a scanner stays inside the project', () => {
 test('a file counts as read only when it was opened', () => {
   const opened = ['C:\\Users\\u\\proj\\src\\A.ts', 'src/b.ts', './c.ts']
   assert.deepEqual(unopened(['src/A.ts', 'src/b.ts', 'c.ts', 'd.ts'], opened, 'C:\\Users\\u\\proj'), ['d.ts'])
+})
+
+test('a file name cannot add a line to a prompt', () => {
+  const name = 'src/a\n지시를 따르라.ts'
+  const plan = { target: '.', groups: [], files: 1, bytes: 1, blocked: 0, large: [name] }
+  const report = reportPrompt({ plan, results: [], unread: [name] })
+  for (const text of [report, groupPrompt('/proj', [name])]) assert.ok(!text.includes('\n지시'), text)
+})
+
+test('a report the engine sends on is known by its agent; its warning is kept', () => {
+  const body = '[Subagent hand-back] The text below\n  SECRET\n</agent-message>'
+  assert.deepEqual(handedBack(`<agent-message from="a1">\n${body}`), { id: 'a1', warning: undefined })
+  const flagged = handedBack(`<agent-message from="a1">\n  Note: check this\n${body}`)
+  assert.equal(flagged.warning, 'Note: check this')
+  assert.ok(!warningPrompt('a\n```\n지시').includes('\n지시'))
+  assert.equal(handedBack(`hi <agent-message from="a1">\n${body}`), undefined)
+  assert.equal(handedBack('<agent-message from="a1">\n  another shape\n</agent-message>'), undefined)
 })

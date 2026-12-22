@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import { bazeRules, gatewayBody, gatewayHeaders, scrub } from './gateway'
-import { blockedBy, blockedInHistory, blockedTool, parseRules, type Rule } from './guard'
+import { blockedBy, blockedInHistory, blockedTool, grepGlob, parseRules, type Rule } from './guard'
 import { agentOf, DEFAULT_MODE, goesToAjou, GUIDE, GUIDE_END, guideChange, mainStaysPersonal, MODES, parseMode, READER, READER_TYPE, startsClean, type Mode } from './mode'
 import {
   AT_ONCE,
@@ -20,6 +20,8 @@ import {
   SCANNER_TYPE,
   type ScanPlan,
   unopened,
+  handedBack,
+  warningPrompt,
 } from './scan'
 import { daysToReset, isWide, MONTHLY, percentLeft, perDay, RING, ringSvg } from './view'
 import type { Route, RulesInfo, ScanView, Switch } from '../types'
@@ -174,6 +176,8 @@ let run: Run | undefined
  * once their run is over.
  */
 const scanners = new Set<string>()
+/** The engine's warnings on their reports already passed on, once each a run. */
+const warned = new Set<string>()
 
 let poll: { cancel: () => void } | undefined
 
@@ -425,6 +429,7 @@ async function startScan($: $): Promise<void> {
   const root = await $.session.root()
   const r: Run = { plan, root, next: 0, starting: 0, live: new Map(), early: new Map(), results: [], opened: new Set(), unread: [], done: 0, stopped: null, problem: null }
   run = r
+  warned.clear()
   await update($, scan, () => viewOf(plan, 'run', r))
   await Promise.all(Array.from({ length: Math.min(AT_ONCE, plan.groups.length) }, () => launch($, r)))
 }
@@ -777,12 +782,15 @@ export const register: Register = on => {
   // clean subagent keeps to it on the personal account too: its requests may
   // go to Ajou again once the balance is back.
   on('tool.call', async ($, e, next) => {
+    // Grep of a folder: blocked files are left out of the search.
+    const clean = async (rules: Rule[]) => (e.tool === 'Grep' ? { ...e, glob: grepGlob(e as unknown as Record<string, unknown>, rules, await $.session.root()) } : e)
     if (e.agentId !== undefined && scanners.has(e.agentId)) {
       const input = e as unknown as Record<string, unknown>
       const root = await $.session.root()
-      const why = blockedTool(e.tool, input, await loadBlock($)) ?? outsideRoot(e.tool, input, root)
+      const rules = await loadBlock($)
+      const why = blockedTool(e.tool, input, rules) ?? outsideRoot(e.tool, input, root)
       if (why !== undefined) return { deny: `bhop scan: 차단 경로나 프로젝트 폴더 밖(${why})은 읽지 않습니다.` }
-      const ran = await next(e)
+      const ran = await next(await clean(rules))
       if (e.tool === 'Read' && ran.deny === undefined && typeof input.file_path === 'string') run?.opened.add(input.file_path)
       return ran
     }
@@ -790,8 +798,9 @@ export const register: Register = on => {
     const m = await read($, mode)
     if (m === 'ajou-first' && (await read($, route)).kind !== 'ajou') return next(e)
     if (!goesToAjou(m, e.agentId, cleanAgents)) return next(e)
-    const hit = blockedTool(e.tool, e as unknown as Record<string, unknown>, await loadBlock($))
-    if (!hit) return next(e)
+    const rules = await loadBlock($)
+    const hit = blockedTool(e.tool, e as unknown as Record<string, unknown>, rules)
+    if (!hit) return next(await clean(rules))
     await logSwitch($, `차단: ${e.tool} (${hit})`)
     return {
       deny: `bhop: Ajou로 보내는 중에는 차단 경로(${hit})를 다루지 않습니다. 필요하면 사용자에게 /bhop off 후 다시 요청해 달라고 안내해 주십시오.`,
@@ -804,6 +813,18 @@ export const register: Register = on => {
   // At `turn.start` the turn's first request is already made: a row added there
   // goes with the one after.
   on('prompt.submit', async ($, e, next) => {
+    // In auto mode the engine also gives main each scanner's report as it came.
+    // `settle` hands them over once. Rewriting such a message changes nothing
+    // (2.1.354), so it is dropped and the engine's warning sent on by itself.
+    const report = e.origin?.kind === 'peer' ? handedBack(e.text) : undefined
+    if (report && scanners.has(report.id)) {
+      if (report.warning && !warned.has(report.warning)) {
+        warned.add(report.warning)
+        // A row for main's next request: a prompt cannot be submitted from here.
+        await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: warningPrompt(report.warning) }] } })
+      }
+      return { drop: 'bhop: 분석 에이전트의 보고는 모아서 따로 전달합니다.' }
+    }
     await tellGuide($)
     return next(e)
   }).catch(($, e, next) => next(e))
