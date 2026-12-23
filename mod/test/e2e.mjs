@@ -260,6 +260,24 @@ job(async () => {
   check('402: gateway tried once only', r.gw.length === 1, `${r.gw.length} requests`)
   check('402: personal never gets baze.md', r.personal.every(q => !q.body.includes(COMMON_RULE) && !q.body.includes(PROJECT_RULE)))
 })
+// 3b. 401, 403: the key is refused, so nothing more goes to Ajou until ON is pressed again
+for (const status of [401, 403]) {
+  job(async () => {
+    const r = await scenario(`${status}`, { status }, ['/bhop on', 'one', 'two', '/bhop status', '/bhop off', '/bhop on', 'three'])
+    const [first, second, said, last] = [r.results[1], r.results[2], r.results[3] ?? '', r.results[6]]
+    check(`${status}: every prompt is answered by personal`, [first, second, last].every(a => a === 'FROM_personal'), JSON.stringify(r.results))
+    check(`${status}: gateway tried once, and once more after ON again`, r.gw.length === 2 && r.gw[1].body.includes('three'), `${r.gw.length} requests`)
+    check(`${status}: the person is told of the key`, said.includes(`키 오류 ${status}`) && r.toasts.some(t => t.includes(`거절되어(${status})`)), JSON.stringify([said, r.toasts]))
+    check(`${status}: personal never gets baze.md`, r.personal.length > 0 && r.personal.every(q => !q.body.includes(COMMON_RULE) && !q.body.includes(PROJECT_RULE)))
+  })
+}
+// 3c. 404 (a model Ajou does not serve): that request alone goes to personal
+job(async () => {
+  const r = await scenario('404', { status: 404 }, ['/bhop on', 'one', 'two', '/bhop status'])
+  check('404: answered by personal', r.results[1] === 'FROM_personal' && r.results[2] === 'FROM_personal', JSON.stringify(r.results))
+  check('404: the next request tries Ajou again', r.gw.length === 2 && r.gw[1].body.includes('two'), `${r.gw.length} requests`)
+  check('404: still ON for Ajou', /ON · Ajou/.test(r.results[3] ?? ''), r.results[3])
+})
 // 4. 400 (filter): not handed to personal
 job(async () => {
   const r = await scenario('400', { status: 400 }, ['/bhop on', 'hi'])
@@ -513,6 +531,16 @@ job(async () => {
     const r = await scenario('scan 402', { status: 402, balance: 0 }, ['/bhop scan --yes', 'one', 'two'], {}, files)
     check('scan: 402 stops it, and never goes to personal', r.gw.length === 1 && !r.personal.some(isAgent), `${r.gw.length} requests`)
   })
+  // Six groups, four at once: the last two must not start.
+  const six = Object.fromEntries([1, 2, 3, 4, 5, 6].map(n => [`src/g${n}.js`, `// ${'x'.repeat(90_000)}\n`]))
+  for (const status of [401, 403, 404]) {
+    job(async () => {
+      let since
+      const isDone = (personal, gw) => gw.length > 4 || (gw.length > 0 && Date.now() - (since ??= Date.now()) > 3000)
+      const r = await scenario(`scan ${status}`, { status }, ['/bhop scan --yes'], {}, six, isDone)
+      check(`scan: ${status} stops it, and never goes to personal`, r.gw.length > 0 && r.gw.length <= 4 && !r.personal.some(isAgent), `${r.gw.length} requests, ${r.personal.length} personal`)
+    })
+  }
   job(async () => {
     const r = await scenario('scan unsafe', { scanReads: ['src/label.js'], scanSays: says([finding]) }, ['/bhop scan --yes', 'one', 'two'], {}, { 'src/label.js': `// ${PRIVATE_LABEL}\n` })
     check('scan: a request that cannot be made safe goes nowhere', r.gw.length === 1 && !r.gw[0].body.includes(PRIVATE_LABEL) && !r.personal.some(isAgent), `${r.gw.length} requests`)
