@@ -76,9 +76,9 @@ export function namedFiles(text: string, tracked: readonly string[]): string[] {
 export const restsOn = (file: string, texts: readonly string[], tracked: readonly string[]): string[] =>
   [...new Set([file, ...texts.flatMap(t => namedFiles(t, tracked))])].slice(0, SUMS_MAX)
 
-/** What main is asked to end its report with. */
-export const askVerdicts = (scan: ScanKind): string =>
-  `- 보고 끝에 "${LIST_TITLE}"라는 제목을 두고, 읽어 보니 후보의 말이 사실이 아니거나 의도된 것이었던 후보만 \`- #번호 이유\`로 한 줄씩 적습니다. 번호는 후보의 no이고, 이유에는 근거가 된 파일의 경로를 적습니다. bazehop이 이 목록을 저장해 관련 파일이 바뀔 때까지 다시 찾지 않습니다. 확인하지 못한 것과 가능성 있는 것${scan === 'refactor' || scan === 'tests' ? ', 맞지만 5개에 들지 못한 것' : ''}은 적지 않습니다. 그런 후보가 없으면 제목도 쓰지 않습니다. 위에서 이미 이유를 적었으면 되풀이하지 말고 여기에만 적습니다.`
+/** What main is asked to end its report with; `most` is how many candidates it reports at most, where that is set. */
+export const askVerdicts = (most?: number): string =>
+  `- 보고 끝에 "${LIST_TITLE}"라는 제목을 두고, 읽어 보니 후보의 말이 사실이 아니거나 의도된 것이었던 후보만 \`- #번호 이유\`로 한 줄씩 적습니다. 번호는 후보의 no이고, 이유에는 근거가 된 파일의 경로를 적습니다. bazehop이 이 목록을 저장해 관련 파일이 바뀔 때까지 다시 찾지 않습니다. 확인하지 못한 것과 가능성 있는 것${most === undefined ? '' : `, 맞지만 ${most}개에 들지 못한 것`}은 적지 않습니다. 그런 후보가 없으면 제목도 쓰지 않습니다. 위에서 이미 이유를 적었으면 되풀이하지 말고 여기에만 적습니다.`
 
 /** The reasons in that list by the candidate's number, or undefined where the report has no list. */
 export function parseVerdicts(report: string, count: number): Map<number, string> | undefined {

@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 
 import { gatewayBody } from './gateway'
-import { blockedBy, type Block } from './guard'
+import { blockedBy, type Block, fromRoot, isInside, outsideRoot, unopened } from './guard'
 import { type Cred, connectors, type $, FALLBACK, loadBlock, loadCred, LOGIN, realPath, whyBlocked } from './io'
 import { askVerdicts, type Dismissed, priorOf, toldBefore } from './memory'
 import { forget, inRepo, markAsked, noteAsked, recall, type Repo, repoOf } from './recall'
@@ -9,18 +9,15 @@ import {
   AT_ONCE,
   candidates,
   estimate,
-  fromRoot,
   groupPrompt,
   type GroupResult,
   GROUPS_MAX,
   handedBack,
   hasMap,
-  isInside,
   isRef,
   KINDS,
   oneLine,
   onlyChanged,
-  outsideRoot,
   parseAnswer,
   parseArgs,
   parseListing,
@@ -34,7 +31,6 @@ import {
   type ScanPlan,
   type Tracked,
   typeOf,
-  unopened,
   warningPrompt,
   withSizes,
 } from './scan'
@@ -355,7 +351,7 @@ export async function handOver($: $, r: Run): Promise<void> {
   const found = ranked(outcome)
   if (r.repo && found.length) {
     const files = await noteAsked($, r.repo, r.plan.kind, found, r.prior)
-    if (files) outcome.ending = askVerdicts(r.plan.kind)
+    if (files) outcome.ending = askVerdicts(KINDS[r.plan.kind].most)
     if (files && !r.isFresh) outcome.before = files.map((file, i) => (file ? priorOf(r.prior, file, found[i]!.line)?.why : undefined))
   }
   $.ui.toast(`bhop: ${doneText(viewOf(r.plan, 'done', r))}`)

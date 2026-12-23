@@ -1,5 +1,6 @@
 // Blocked paths while bhop sends to Ajou (DESIGN.md §4): which paths a tool
-// call may not touch, and whether the conversation already holds any. Pure, so
+// call may not touch, whether the conversation already holds any, and what is
+// inside the project. How a path may be spelled is read here alone. Pure, so
 // plain Node can test it (mod/test/guard.unit.mjs). A guard against slips,
 // not a sandbox: a command can still reach a path it does not spell out.
 
@@ -47,12 +48,13 @@ const HOME = String.raw`~|\$\{?HOME\}?|\$\{?env:(?:USERPROFILE|HOME)\}?|%USERPRO
 const HOME_FIRST = new RegExp(`^(?:${HOME})(?=/|$)`, 'i')
 const HOME_IN_TEXT = new RegExp(`(^|[\\s=:(,;|&<>])(?:${HOME})(?=[/\\s;|&)]|$)`, 'gi')
 
-/** `path` as one spelling: absolute where it can be, `.` and `..` folded, lower case. */
-export function resolvePath(path: string, at: { home?: string; root?: string }): string {
-  let p = path.trim().replace(/\\/g, '/').replace(/^\/\/[?.]\//, '')
+/** `path` as one spelling: absolute where it can be, `.` and `..` folded, in its own case. */
+function foldPath(path: string, at: { home?: string; root?: string }): string {
+  // `\\?\C:\x` is a drive's path and `\\?\UNC\host\x` a share's; any other device stays as it is, outside.
+  let p = path.replace(/\\/g, '/').replace(/^\/\/[?.]\/(?=[a-z]:)/i, '').replace(/^\/\/[?.]\/UNC\//i, '//')
   if (at.home) p = p.replace(HOME_FIRST, () => at.home!.replace(/\\/g, '/'))
   p = p.replace(/^\/(?:mnt\/|cygdrive\/)?([a-z])(?=\/|$)/i, '$1:')
-  if (!/^(?:\/|[a-z]:)/i.test(p) && at.root && !HOME_FIRST.test(p)) p = `${resolvePath(at.root, {})}/${p}`
+  if (!/^(?:\/|[a-z]:)/i.test(p) && at.root && !HOME_FIRST.test(p)) p = `${foldPath(at.root, {})}/${p}`
   const out: string[] = []
   for (const part of p.split('/')) {
     if (part === '.' || (part === '' && out.length)) continue
@@ -61,7 +63,38 @@ export function resolvePath(path: string, at: { home?: string; root?: string }):
       if (out.length > 1 || !/^(?:[a-z]:)?$/i.test(out[0]!)) out.pop()
     } else out.push(part)
   }
-  return out.join('/').toLowerCase()
+  return out.join('/')
+}
+
+/** `path` as one spelling to compare: `foldPath` in lower case. */
+export const resolvePath = (path: string, at: { home?: string; root?: string }): string => foldPath(path.trim(), at).toLowerCase()
+
+/** Whether `path`, as a tool call spells it, stays under `root`. One with `..` does not: past a link it leads elsewhere. */
+export function isInside(path: string, root: string): boolean {
+  if (path.startsWith('~') || path.split(/[\\/]/).includes('..')) return false
+  const p = foldPath(path, { root }).toLowerCase()
+  const base = foldPath(root, {}).toLowerCase()
+  return p === base || p.startsWith(`${base}/`)
+}
+
+/** `path` as one from the project folder, `.` for that itself; undefined outside it. */
+export function fromRoot(path: string, root: string): string | undefined {
+  if (!isInside(path, root)) return undefined
+  return foldPath(path, { root }).slice(foldPath(root, {}).length + 1) || '.'
+}
+
+/** The files of `group` no Read opened, whatever the agent says it read. */
+export function unopened(group: readonly string[], opened: Iterable<string>, root: string): string[] {
+  const at = (p: string) => foldPath(p, { root }).toLowerCase()
+  const seen = new Set([...opened].map(at))
+  return group.filter(p => !seen.has(at(p)))
+}
+
+/** The path that takes a scanner's call out of `root`, if any. */
+export function outsideRoot(tool: string, input: Record<string, unknown>, root: string): string | undefined {
+  // Grep's `pattern` is a regular expression; Glob's is a path.
+  const keys = tool === 'Glob' ? ['path', 'pattern'] : ['file_path', 'path']
+  return keys.map(k => input[k]).find((v): v is string => typeof v === 'string' && v !== '' && !isInside(v, root))
 }
 
 /**

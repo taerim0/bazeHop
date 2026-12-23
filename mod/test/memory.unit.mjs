@@ -77,6 +77,6 @@ test('a store of another shape is no memory', () => {
 })
 
 test('main is told to leave out what only missed the five', () => {
-  assert.ok(askVerdicts('refactor').includes('5개에 들지 못한'))
-  assert.ok(!askVerdicts('bugs').includes('5개에 들지 못한'))
+  assert.ok(askVerdicts(5).includes('5개에 들지 못한'))
+  assert.ok(!askVerdicts().includes('들지 못한'))
 })
