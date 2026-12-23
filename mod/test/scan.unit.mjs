@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { candidates, estimate, FILE_MAX, FINDINGS_MAX, fromRoot, GROUP_BYTES, isInside, outsideRoot, parseAnswer, parseListing, planScan, reportPrompt, unopened, groupPrompt, handedBack, hasMap, isKind, isRef, KINDS, MAP_MAX, onlyChanged, parseArgs, typeOf, warningPrompt, withSizes } from '../hooks/scan.ts'
+import { candidates, estimate, FILE_MAX, FINDINGS_MAX, fromRoot, GROUP_BYTES, isInside, outsideRoot, parseAnswer, parseListing, planScan, refusalText, reportPrompt, unopened, groupPrompt, handedBack, hasMap, isKind, isRef, KINDS, MAP_MAX, onlyChanged, parseArgs, typeOf, warningPrompt, withSizes } from '../hooks/scan.ts'
 
 const never = () => false
 
@@ -102,6 +102,13 @@ test('the estimate covers the real runs of the other kinds', () => {
     const [low, high] = estimate({ kind, target: '', groups: Array(groups).fill(['a']), files, bytes, blocked: 0, large: [] })
     assert.ok(low < took && took < high && high < took * 2, `${kind}: ${low}~${high}`)
   }
+})
+
+test('a refused scan says what was refused', () => {
+  assert.match(refusalText(402), /소진/)
+  for (const status of [401, 403]) assert.equal(refusalText(status), `Ajou 키 오류 ${status}`)
+  assert.match(refusalText(404), /모델.*404/)
+  assert.doesNotMatch(refusalText(404), /키/)
 })
 
 test('a target is read as a path from the project', () => {
