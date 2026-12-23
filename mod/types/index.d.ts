@@ -11,8 +11,10 @@ export type Switch = { at: number; text: string }
 /** Which baze.md files the next Ajou request will carry. */
 export type RulesInfo = { common: string | null; hasCommon: boolean; hasProject: boolean }
 
-/** What the pane shows of `/bhop scan`. */
+/** What the pane shows of `/bhop scan` or `/bhop refactor`. */
 export type ScanView = {
+  /** `ScanKind` of hooks/scan.ts. */
+  kind: 'scan' | 'refactor'
   phase: 'ask' | 'run' | 'done'
   target: string
   files: number
@@ -23,6 +25,8 @@ export type ScanView = {
   high: number
   done: number
   found: number
+  /** Main gets a file map to judge, also where nothing was found. */
+  hasMap: boolean
   /** Files no agent finished. */
   unread: number
   /** Why it stopped early. */
