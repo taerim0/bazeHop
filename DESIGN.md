@@ -71,7 +71,7 @@
 ### 3.3 키
 
 - 기본: `~/.baze/credentials.json`의 `api_key`, `host`를 읽는다(`$.fs`). baze login을 한 번 했으면 끝이다.
-- 대안: 모드의 `userConfig` 비밀 필드. baze 없이 쓰는 동기용.
+- 대안: `BAZE_API_KEY` 환경 변수. baze login 없이도 쓸 수 있고, 있으면 파일보다 먼저 쓴다.
 - 키는 모드 코드·로그·상태값에 남기지 않는다. 로그에는 앞 4자만.
 
 ## 4. 맥락: baze.md
@@ -223,7 +223,7 @@ ON/OFF는 모드와 따로 둔다. 모드는 `$.store`에 저장해 다음 세�
 
 **패널** (아래 줄 버튼 또는 `/bhop panel`): 상태와 켜기·끄기 버튼, 잔액(숫자·막대·남은 비율), 초기화까지 남은 날(한국 시간 기준)과 하루에 쓸 양, 모드, 최근 전환 3개. `baze.md`는 둘 다 없을 때만 경고하고, 경로와 적용 여부는 `/bhop status`가 보여준다. ON 전환 확인도 여기서 받는다(§4). 패널이 세로로 길면(채팅 옆) 한 줄로 쌓고 잔액을 링 게이지 가운데에, 초기화까지 남은 날과 하루에 쓸 양을 카드 두 개에 두며(터미널은 SVG를 못 그려서 세로 막대 옆에 숫자를 둔다), 켜기·끄기와 새로고침 버튼은 모드 아래(최근 전환 위)에 모은다. 가로로 넓으면(채팅 아래) 잔액과 모드·기록을 좌우 두 칸으로 나눈다. 앱이 넘기는 폭과 높이로 정한다.
 
-**슬래시 명령**: `/bhop on`, `/bhop off`, `/bhop mode <이름>`, `/bhop model [이름]`, `/bhop scan|refactor|bugs|tests|docs|map [경로] [--changed[=기준]] [--yes]`, `/bhop status`, `/bhop panel`
+**슬래시 명령**: `/bhop on`, `/bhop off`, `/bhop mode <이름>`, `/bhop model [이름]`, `/bhop scan|refactor|bugs|tests|docs|map [경로] [--changed[=기준]] [--fresh] [--yes]`, `/bhop forget [경로]`, `/bhop status`, `/bhop panel`
 
 설정은 `$.store`에 저장해 세션이 바뀌어도 유지된다. 세션별 ON/OFF는 `$.state`.
 
