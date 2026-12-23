@@ -41,6 +41,25 @@ test('stripPrivate drops a private section that runs up to the end of the remind
   assert.ok(out.includes(`${END}\nhi`))
 })
 
+test('stripPrivate is not cut short by what the private text itself holds', () => {
+  const inner = ['', 'Contents of the shelf', 'SECRET_1', '', 'Contents of /x/notes.md:', 'SECRET_2', '', '<system-reminder>', 'quoted', END, 'SECRET_3', `inline ${END} SECRET_4`, ''].join('\n')
+  const project = 'Contents of /repo/CLAUDE.md (project instructions, checked into the codebase):\n\nPROJECT_RULE'
+  const text = `<system-reminder>\nhead\n\nContents of /home/u/.claude/CLAUDE.md ${PRIVATE_LABEL}:\n${inner}\n\n${project}\n${END}\nUSER_PROMPT`
+  const out = stripPrivate(text)
+  assert.ok(!/SECRET/.test(out), out)
+  assert.ok(out.includes('head') && out.includes(project) && out.endsWith(`${END}\nUSER_PROMPT`), out)
+  // As the last section, too.
+  const last = stripPrivate(text.replace(`\n\n${project}`, ''))
+  assert.ok(!/SECRET/.test(last) && last.endsWith(`${END}\nUSER_PROMPT`), last)
+})
+
+test('stripPrivate keeps the other files the engine lists after a private one', () => {
+  for (const label of ['project instructions, checked into the codebase', "user's private project instructions, not checked in", "user's auto-memory, persists across conversations"]) {
+    const next = `Contents of /repo/x.md (${label}):\n\nNEXT_RULE`
+    assert.equal(stripPrivate(`a\n\nContents of /h/CLAUDE.md ${PRIVATE_LABEL}:\n\nSECRET\n\n${next}`).replace(/\s+/g, ' '), `a ${next}`.replace(/\s+/g, ' '))
+  }
+})
+
 test('stripPrivate leaves text without the label untouched', () => {
   const text = 'Contents of /repo/CLAUDE.md (project instructions):\n\nrule'
   assert.equal(stripPrivate(text), text)

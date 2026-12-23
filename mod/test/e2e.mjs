@@ -489,6 +489,13 @@ job(async () => {
   })
 }
 
+// The balance comes back while off: nothing goes to Ajou, and nothing says so
+job(async () => {
+  const answer = { status: 402, balance: 0 }
+  const r = await scenario('recovers while off', answer, ['/bhop on', 'one', '/bhop off'], {}, undefined, () => Boolean((answer.balance = 5000)), [], '/bhop panel')
+  check('off: a balance that comes back is not announced as a switch', r.gw.length === 1 && r.results.length === 4 && !r.toasts.some(t => t.includes('회복')), JSON.stringify([r.gw.length, r.results, r.toasts]))
+})
+
 // 7. /bhop scan: scanners go to Ajou even while off, and nowhere else
 {
   const files = { 'src/a.js': 'const SCAN_SOURCE = 1\n', 'src/b.py': 'x = 1\n', '.env': 'TOKEN=SCAN_ENV_SECRET\n', 'logo.png': 'x' }

@@ -57,7 +57,8 @@ export function resolvePath(path: string, at: { home?: string; root?: string }):
   for (const part of p.split('/')) {
     if (part === '.' || (part === '' && out.length)) continue
     if (part === '..' && out.length && out.at(-1) !== '..') {
-      if (out.length > 1 || out[0] !== '') out.pop()
+      // Above the top, of a drive too, is the top still.
+      if (out.length > 1 || !/^(?:[a-z]:)?$/i.test(out[0]!)) out.pop()
     } else out.push(part)
   }
   return out.join('/').toLowerCase()

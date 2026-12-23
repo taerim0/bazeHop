@@ -10,6 +10,25 @@ export const PRIVATE_LABEL = "(user's private " + 'global instructions for all p
 
 type Json = Record<string, unknown>
 
+/**
+ * How the engine heads the next file. A private one may itself hold a line like
+ * it, so only the labels known to follow count: for another, too much is cut.
+ */
+const NEXT_FILE = /\n\nContents of [^\n]+ \((?:project instructions|user's (?:private|auto-memory))[^\n]*\):[ \t]*(?=\r?\n|$)/
+
+/** Where the private file that `after` begins with ends: at the engine's next file, or the end of the reminder. */
+function endOfPrivate(after: string): number {
+  const next = NEXT_FILE.exec(after)?.index ?? after.length
+  // The engine closes a reminder on a line of its own. One opened in the file is the file's.
+  let depth = 0
+  for (const m of after.matchAll(/^<(\/?)system-reminder>/gm)) {
+    if (m.index >= next) break
+    if (!m[1]) depth++
+    else if (depth-- === 0) return m.index
+  }
+  return next
+}
+
 /** Drops every section labelled as the person's private global instructions. */
 export function stripPrivate(text: string): string {
   if (!text.includes(PRIVATE_LABEL)) return text
@@ -27,9 +46,7 @@ export function stripPrivate(text: string): string {
     }
     out.push(rest.slice(0, head))
     const after = rest.slice(lineEnd === -1 ? rest.length : lineEnd + 1)
-    const ends = [after.indexOf('\n\nContents of '), after.indexOf('</system-reminder>')].filter(i => i !== -1)
-    const cut = ends.length ? Math.min(...ends) : after.length
-    rest = after.slice(cut).replace(/^\n\n(?=Contents of )/, '')
+    rest = after.slice(endOfPrivate(after)).replace(/^\n\n(?=Contents of )/, '')
   }
   out.push(rest)
   return out.join('')

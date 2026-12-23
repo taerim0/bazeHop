@@ -95,6 +95,13 @@ test('a path is judged by where it leads, however it is spelled', () => {
   for (const p of ['.env.', '.env::$DATA', 'a/../.env']) assert.ok(blockedBy(p, win), p)
   for (const p of ['src/a.ts', '../other/a.ts', '~/.awsome/x', 'C:/x/env']) assert.equal(blockedBy(p, win), undefined, p)
   assert.equal(resolvePath('/../..', {}), '')
+  // Above a drive's top is that top still, as Windows opens it.
+  assert.equal(resolvePath('C:\\..\\..\\x', {}), 'c:/x')
+  const pc = parseRules('', 'C:/Users/me', 'C:/proj')
+  for (const path of ['C:/../Users/me/.ssh/config', 'c:\\x\\..\\..\\Users\\me\\.ssh\\config', '/c/../Users/me/.ssh/config', '../../Users/me/.ssh/config']) {
+    assert.equal(blockedBy(path, pc), '~/.ssh', path)
+    assert.equal(blockedTool('Bash', { command: `cat ${path.replace(/\\/g, '/')}` }, pc), '~/.ssh', path)
+  }
 })
 
 test('a command is read with its home folder, dots, quotes and globs worked out', () => {
