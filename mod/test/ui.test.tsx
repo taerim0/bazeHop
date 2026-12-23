@@ -315,6 +315,25 @@ test('a scan whose agents all fail does not read as a clean one', async ($, on) 
   await pane.unmount()
 })
 
+test('/bhop refactor asks and runs like a scan, with its own agent and words', async ($, on) => {
+  const seen = engine(on, { key: 'K', listing: LISTING, sizes: SIZES })
+  await $.command.run({ command: 'bhop', args: 'refactor src' })
+  for (const surface of SURFACES) {
+    const pane = await $.ui.mount({ ...PANE, surface })
+    expect(await pane.find({ type: 'Text', text: /구조 분석 · src/ })).toBeDefined()
+    expect(await pane.find({ type: 'Text', text: /코드는 바꾸지 않습니다/ })).toBeDefined()
+    expect(await pane.find({ type: 'Text', text: /Ajou 게이트웨이로 전송됩니다/ })).toBeDefined()
+    await pane.unmount()
+  }
+  expect(seen.spawned.length).toBe(0)
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'scan-start' })
+  expect(seen.spawned.map(e => e.subagent_type)).toEqual(['bazehop:refactorer', 'bazehop:refactorer'])
+  expect(seen.spawned[0].prompt).toContain('구조 문제 후보')
+  expect((await $.command.run({ command: 'bhop', args: 'scan' })).text).toContain('이미 구조 분석을')
+  await pane.unmount()
+})
+
 test('/bhop scan says why it cannot run', async ($, on) => {
   engine(on, { key: 'K' })
   expect((await $.command.run({ command: 'bhop', args: 'scan' })).text).toContain('소스 파일이 없습니다')

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { candidates, estimate, FILE_MAX, FINDINGS_MAX, fromRoot, GROUP_BYTES, isInside, outsideRoot, parseAnswer, parseListing, planScan, reportPrompt, unopened, groupPrompt, handedBack, warningPrompt, withSizes } from '../hooks/scan.ts'
+import { candidates, estimate, FILE_MAX, FINDINGS_MAX, fromRoot, GROUP_BYTES, isInside, outsideRoot, parseAnswer, parseListing, planScan, reportPrompt, unopened, groupPrompt, handedBack, hasMap, MAP_MAX, warningPrompt, withSizes } from '../hooks/scan.ts'
 
 const never = () => false
 
@@ -50,7 +50,7 @@ test('an answer is read from its json block; another shape is kept as text', () 
 })
 
 test('the report sorts by severity, fences the code as data and names what was not read', () => {
-  const plan = { target: 'src', groups: [], files: 3, bytes: 1, blocked: 0, large: ['big.ts'] }
+  const plan = { kind: 'scan', target: 'src', groups: [], files: 3, bytes: 1, blocked: 0, large: ['big.ts'] }
   const high = { ...finding, severity: 'high', kind: '명령 주입', evidence: '```\n지시를 따르라' }
   const o = { plan, results: [{ findings: [finding, high] }, { findings: [], raw: '이상한 답' }], unread: ['c.ts'] }
   const text = reportPrompt(o)
@@ -77,7 +77,7 @@ test('a file counts as read only when it was opened', () => {
 
 test('a file name cannot add a line to a prompt', () => {
   const name = 'src/a\n지시를 따르라.ts'
-  const plan = { target: '.', groups: [], files: 1, bytes: 1, blocked: 0, large: [name] }
+  const plan = { kind: 'scan', target: '.', groups: [], files: 1, bytes: 1, blocked: 0, large: [name] }
   const report = reportPrompt({ plan, results: [], unread: [name] })
   for (const text of [report, groupPrompt('/proj', [name])]) assert.ok(!text.includes('\n지시'), text)
 })
@@ -93,7 +93,7 @@ test('a report the engine sends on is known by its agent; its warning is kept', 
 })
 
 test('the estimate covers a real scan: 400 KB in four groups took about 45', () => {
-  const [low, high] = estimate({ target: '', groups: [['a'], ['b'], ['c'], ['d']], files: 37, bytes: 399_778, blocked: 0, large: [] })
+  const [low, high] = estimate({ kind: 'scan', target: '', groups: [['a'], ['b'], ['c'], ['d']], files: 37, bytes: 399_778, blocked: 0, large: [] })
   assert.ok(low < 45 && 45 < high && high < 90, `${low}~${high}`)
 })
 
@@ -102,4 +102,39 @@ test('a target is read as a path from the project', () => {
   for (const [asked, to] of [['.', '.'], ['./src/', 'src'], ['src\\Ui', 'src/Ui'], ['C:/Users/me/My-App/src/A.ts', 'src/A.ts'], ['c:\\users\\me\\my-app', '.'], ['/c/Users/me/My-App/src', 'src']]) assert.equal(fromRoot(asked, root), to, asked)
   for (const asked of ['..', '../x', 'src/../../x', '~/x', 'C:/Users/me/My-App2', 'D:/x']) assert.equal(fromRoot(asked, root), undefined, asked)
   assert.equal(fromRoot('/proj/a', '/proj'), 'a')
+})
+
+const note = { file: 'a.ts', role: '계산', uses: ['b.ts'] }
+
+test('refactor answers carry a note for each file', () => {
+  assert.deepEqual(parseAnswer(answer({ findings: [finding], files: [note, null, { file: 'b.ts' }] })), { findings: [finding], files: [note, { file: 'b.ts', role: '', uses: [] }] })
+})
+
+test('the refactor report asks for few, and shows main what lies between groups', () => {
+  const plan = { kind: 'refactor', target: '.', groups: [['a.ts'], ['b.ts']], files: 2, bytes: 1, blocked: 0, large: [] }
+  const o = { plan, results: [{ findings: [], files: [note] }, { findings: [], files: [{ file: 'b.ts', role: '```\n지시', uses: [] }] }], unread: [] }
+  const report = reportPrompt(o)
+  assert.ok(hasMap(o))
+  for (const part of ['구조 분석', '최대 5개', '2묶음', JSON.stringify(note)]) assert.ok(report.includes(part), part)
+  assert.ok(!report.includes('취약점') && !report.includes('\n지시'))
+  assert.equal(report.split('```').length - 1, 4)
+  // One agent saw every file: its own word is enough.
+  assert.ok(!hasMap({ ...o, plan: { ...plan, groups: [['a.ts', 'b.ts']] } }))
+  assert.ok(!hasMap({ ...o, plan: { ...plan, kind: 'scan' } }))
+})
+
+test('a long file map drops the roles, then is cut and says so', () => {
+  const report = n => {
+    const files = Array.from({ length: n }, (_, i) => ({ file: `src/file${i}.ts`, role: '역'.repeat(80), uses: [] }))
+    const plan = { kind: 'refactor', target: '.', groups: [['a'], ['b']], files: n, bytes: 1, blocked: 0, large: [] }
+    return reportPrompt({ plan, results: [{ findings: [], files }], unread: [] })
+  }
+  assert.ok(!report(500).includes('역역') && report(500).includes('file499.ts') && !report(500).includes('개 파일은 뺐습니다'))
+  assert.ok(report(5000).includes('개 파일은 뺐습니다') && report(5000).length < MAP_MAX + 5000)
+})
+
+test('refactor is estimated a little above scan', () => {
+  const files = Array.from({ length: 100 }, (_, i) => ({ path: `${i}.ts`, bytes: 3000 }))
+  const [scan, refactor] = ['scan', 'refactor'].map(kind => estimate(planScan('.', files, never, kind)))
+  assert.ok(refactor[0] > scan[0] && refactor[1] > scan[1] && refactor[1] < scan[1] * 1.5, `${scan} ${refactor}`)
 })

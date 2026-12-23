@@ -21,6 +21,8 @@ const PROJECT_RULE = 'PROJECT_BAZE_RULE_9c1'
 const GLOBAL_SECRET = 'GLOBAL_CLAUDE_MD_SECRET_2b8'
 const MAIN_SECRET = 'MAIN_CONVERSATION_SECRET_5d4'
 const SCANNER_MARK = '보안 코드 리뷰어'
+const REFACTOR_MARK = '코드 구조 리뷰어'
+const isScan = body => body.includes(SCANNER_MARK) || body.includes(REFACTOR_MARK)
 const AGENT_TASK = 'SUBAGENT_TASK_a61'
 
 /** An answer of `text`, or with `inputs` one that calls `tool` with each. */
@@ -73,8 +75,8 @@ function server(name, answer) {
       if (spawns) answer.spawned = true
       if (answer.mainCalls && body.includes(MAIN_SECRET) && !body.includes('tool_result')) return sse(res, '', [answer.mainCalls.input], answer.mainCalls.tool)
       if (answer.mainReads && body.includes(MAIN_SECRET) && !body.includes('tool_result')) return sse(res, '', [{ file_path: answer.mainReads }], 'Read')
-      if (body.includes(SCANNER_MARK) && answer.scanReads && !body.includes('tool_result')) return sse(res, '', answer.scanReads.map(file_path => ({ file_path })), 'Read')
-      if (body.includes(SCANNER_MARK)) {
+      if (isScan(body) && answer.scanReads && !body.includes('tool_result')) return sse(res, '', answer.scanReads.map(file_path => ({ file_path })), 'Read')
+      if (isScan(body)) {
         // In auto mode the engine gives agents a tool to report with.
         const hasTool = JSON.parse(body).tools?.some(t => t.name === 'SubagentHandback')
         answer.handedBack ||= hasTool
@@ -503,6 +505,16 @@ job(async () => {
   job(async () => {
     const r = await scenario('scan ask', { scanSays: says([]) }, ['/bhop scan src', 'one'], {}, files)
     check('scan: nothing is sent before 시작', r.gw.length === 0 && /시작을 누르기 전에는/.test(r.results[0] ?? ''), JSON.stringify(r.results))
+  })
+  job(async () => {
+    // Two groups, so main gets the file map though nothing was found.
+    const big = { 'src/a.js': `// ${'x'.repeat(90_000)}\n`, 'src/b.js': `// ${'y'.repeat(90_000)}\n` }
+    const scanSays = `\`\`\`json\n${JSON.stringify({ findings: [], files: [{ file: 'src/a.js', role: 'ROLE_82', uses: ['src/b.js'] }] })}\n\`\`\``
+    const r = await scenario('refactor', { scanReads: ['.env'], scanSays }, ['/bhop refactor --yes'], {}, { ...big, '.env': 'TOKEN=SCAN_ENV_SECRET\n' }, personal => personal.some(q => q.body.includes('ROLE_82')))
+    check('refactor: its agents go to Ajou while off, and nowhere else', r.gw.length > 1 && r.gw.every(q => isAgent(q) && q.body.includes(REFACTOR_MARK)) && !r.personal.some(isAgent), `${r.gw.length} requests`)
+    check('refactor: they may not read a blocked path', r.gw.some(q => q.body.includes('밖(.env)')) && !r.gw.some(q => q.body.includes('SCAN_ENV_SECRET')))
+    check('refactor: main gets the file map to judge', r.personal.some(q => q.body.includes('ROLE_82') && q.body.includes('고칠 가치가 있는지 확인해')))
+    if (r.gw[0]) noLeak('refactor', r.gw[0])
   })
 }
 
