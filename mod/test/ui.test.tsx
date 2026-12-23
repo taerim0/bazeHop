@@ -13,11 +13,11 @@ const PANE = {
 const SURFACES = ['terminal', 'desktop'] as const
 
 /** Stands for the engine: a key in the env, an empty disk, a gateway with credit. */
-function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unknown; listing?: string; sizes?: string; isSpawnRefused?: boolean; repo?: boolean; models?: string; tokens?: number } = {}) {
-  const env: Record<string, string | undefined> = { BAZE_API_KEY: opts.key, BAZE_API_BASE: 'http://gw.test', HOME: '/home/u' }
+function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unknown; listing?: string; sizes?: string; isSpawnRefused?: boolean; repo?: boolean; models?: string; tokens?: number; dirs?: string; blocked?: string } = {}) {
+  const env: Record<string, string | undefined> = { BAZE_API_KEY: opts.key, BAZE_API_BASE: 'http://gw.test', HOME: '/home/u', BHOP_DIR: opts.dirs, BAZE_CONFIG_DIR: opts.dirs }
   const seen = { opened: 0, saved: opts.saved, isOnline: true, remaining: 7000, spawned: [] as any[] }
   on('env.get', (_: unknown, e: { name: string }) => ({ value: env[e.name] }))
-  on('fs.read', () => ({ value: '' }))
+  on('fs.read', (_: unknown, e: any) => ({ value: opts.blocked && /home\W+u\W+bhop\W+blocked/.test(JSON.stringify(e)) ? opts.blocked : '' }))
   on('session.root', () => ({ value: '/proj' }))
   on('http.fetch', (_: unknown, e: any) => (JSON.stringify(e).includes('/models/') ? { value: { ok: opts.models !== undefined, status: 200, headers: {}, text: opts.models ?? '' } } : { value: { ok: seen.isOnline, status: seen.isOnline ? 200 : 500, headers: {}, text: JSON.stringify({ total: { remaining: seen.remaining } }) } }))
   on('session.model', () => ({ value: 'claude-opus-5-6' }))
@@ -146,6 +146,14 @@ test('while on, a tool call on a blocked path is refused; others pass', async ($
   expect(String(denied.deny ?? denied.text)).toContain('차단 경로(.env)')
   const ran: any = await $.tool.call({ tool: 'Read', file_path: '/proj/README.md' })
   expect(ran.deny).toBeUndefined()
+})
+
+test('an empty BHOP_DIR leaves the blocked list where it was', async ($, on) => {
+  engine(on, { key: 'K', dirs: '', blocked: '/vault\n' })
+  on('tool.call', () => ({ result: { text: 'ran' } }))
+  await $.command.run({ command: 'bhop', args: 'on' })
+  const denied: any = await $.tool.call({ tool: 'Read', file_path: '/vault/note.md' })
+  expect(String(denied.deny ?? denied.text)).toContain('차단 경로')
 })
 
 test('while off, blocked paths are not refused', async ($, on) => {

@@ -22,7 +22,7 @@ export async function loadCred($: $): Promise<Cred | undefined> {
   const envKey = (await $.env.get('BAZE_API_KEY'))?.trim()
   const envBase = (await $.env.get('BAZE_API_BASE'))?.trim()
   const home = await homeDir($)
-  const dir = (await $.env.get('BAZE_CONFIG_DIR')) ?? (home ? `${home}/.baze` : undefined)
+  const dir = (await $.env.get('BAZE_CONFIG_DIR')) || (home ? `${home}/.baze` : undefined)
   let stored: { api_key?: string; host?: string } = {}
   if (dir) {
     try {
@@ -49,7 +49,7 @@ export function toGateway<E extends { init?: { headers?: unknown } }>(e: E, url:
 }
 
 export async function homeDir($: $): Promise<string | undefined> {
-  return (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
+  return (await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))
 }
 
 export async function readText($: $, path: string | undefined): Promise<string | undefined> {
@@ -61,10 +61,10 @@ export async function readText($: $, path: string | undefined): Promise<string |
   }
 }
 
-/** The person's bhop folder: the common baze.md and `blocked`. BHOP_DIR moves it. */
+/** The person's bhop folder: the common baze.md and `blocked`. BHOP_DIR moves it; an empty one does not. */
 export async function bhopDir($: $): Promise<string | undefined> {
   const home = await homeDir($)
-  return (await $.env.get('BHOP_DIR')) ?? (home ? `${home}/.bhop` : undefined)
+  return (await $.env.get('BHOP_DIR')) || (home ? `${home}/.bhop` : undefined)
 }
 
 /** Blocked-path rules: the defaults and `~/.bhop/blocked` (DESIGN.md §4). */
