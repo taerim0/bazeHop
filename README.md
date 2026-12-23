@@ -25,18 +25,25 @@
 
 ## 시작하기
 
-Claude Code 2.1.334 이상, Node.js, 본인 BAZE 계정이 필요하다.
+Claude Code 2.1.334 이상, Node.js 20.10 이상, 본인 아주LLM 계정이 필요하다.
 
-1. BAZE에 로그인한다.
+1. **API 키를 발급받는다.** [아주LLM](https://ajoullm.ajou.ac.kr)에 로그인하고, 왼쪽 아래 `API Gateway` → `API 키 생성`을 눌러 나온 키를 복사한다. 키는 이때 한 번만 보인다. ([공식 안내](https://docs.mindlogic.ai/docs/ajou-ac/api-gateway/getting-started/authentication))
+2. **이 컴퓨터에 키를 저장한다.** 터미널에서 아래 명령을 실행하고, `API key:`가 나오면 복사한 키를 붙여넣고 Enter를 누른다. 학교 아이디와 비밀번호를 넣는 곳이 아니다. 붙여넣어도 화면에는 아무것도 보이지 않는 것이 정상이다.
 
    ```sh
    npx @mindlogic-ai/baze login
    ```
 
-2. 설치한다.
+   `Key accepted`가 나오면 된 것이다. 키는 `~/.baze/credentials.json`에 저장되고, bhop이 이 파일을 읽는다. 잔액이 나오는지 확인하려면:
+
+   ```sh
+   npx @mindlogic-ai/baze credits
+   ```
+
+3. **bazehop을 설치한다.**
    - 터미널: Claude Code에서 `/plugin install bazehop --marketplace taerim0/bazeHop`
    - 데스크톱 앱: 입력창 옆 + → Plugins → Add marketplace에 `taerim0/bazeHop` → Add plugin
-3. 새 세션에서 입력창 아래 `BHOP` 버튼을 눌러 패널에서 켜거나 `/bhop on`을 입력한다.
+4. **켠다.** 새 세션에서 입력창 아래 `BHOP` 버튼을 눌러 패널에서 켜거나 `/bhop on`을 입력한다.
 
 <img src="docs/images/button.png" width="216" alt="입력창 아래의 BHOP 버튼. 옆에 모델 이름이 있다.">
 
@@ -134,9 +141,9 @@ secrets.*
 
 ## 문제가 생기면
 
-- **`◐ BHOP 개인`으로 바뀌었다:** `/bhop status`로 이유를 본다. 키가 거절됐다면 `npx @mindlogic-ai/baze login`을 다시 하고 `/bhop on`을 입력한다.
+- **`◐ BHOP 개인`으로 바뀌었다:** `/bhop status`로 이유를 본다. 키가 거절됐다면 만료됐거나 꺼진 키일 수 있다. [아주LLM](https://ajoullm.ajou.ac.kr)의 `API Gateway`에서 키 상태를 보고, 필요하면 재발급받아 `npx @mindlogic-ai/baze login`을 다시 한 뒤 `/bhop on`을 입력한다.
 - **요청이 400 오류로 거절된다:** 게이트웨이가 개인정보나 금칙어로 판단했을 수 있다. 이런 요청은 개인 계정으로 자동으로 넘기지 않는다. 개인 계정으로 보내려면 `/bhop off` 후 다시 보낸다.
-- **지우고 싶다:** 터미널에서 `claude plugin uninstall bazehop`. `~/.bhop`과 `~/.baze`는 그대로 남는다.
+- **지우고 싶다:** 터미널에서 `claude plugin uninstall bazehop`. `~/.bhop`과 `~/.baze`는 그대로 남는다. 저장된 키까지 지우려면 `npx @mindlogic-ai/baze logout`, 키 자체를 못 쓰게 하려면 뒤에 `--revoke`를 붙인다.
 
 ## 개발
 
