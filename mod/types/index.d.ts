@@ -23,6 +23,8 @@ export type ScanView = {
   groups: number
   blocked: number
   large: number
+  /** Candidates main judged false before, which the agents are told not to repeat. */
+  known: number
   low: number
   high: number
   done: number

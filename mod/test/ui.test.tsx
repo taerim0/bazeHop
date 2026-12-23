@@ -13,7 +13,7 @@ const PANE = {
 const SURFACES = ['terminal', 'desktop'] as const
 
 /** Stands for the engine: a key in the env, an empty disk, a gateway with credit. */
-function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unknown; listing?: string; sizes?: string; isSpawnRefused?: boolean; models?: string; tokens?: number } = {}) {
+function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unknown; listing?: string; sizes?: string; isSpawnRefused?: boolean; repo?: boolean; models?: string; tokens?: number } = {}) {
   const env: Record<string, string | undefined> = { BAZE_API_KEY: opts.key, BAZE_API_BASE: 'http://gw.test', HOME: '/home/u' }
   const seen = { opened: 0, saved: opts.saved, isOnline: true, remaining: 7000, spawned: [] as any[] }
   on('env.get', (_: unknown, e: { name: string }) => ({ value: env[e.name] }))
@@ -22,7 +22,9 @@ function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unkn
   on('http.fetch', (_: unknown, e: any) => (JSON.stringify(e).includes('/models/') ? { value: { ok: opts.models !== undefined, status: 200, headers: {}, text: opts.models ?? '' } } : { value: { ok: seen.isOnline, status: seen.isOnline ? 200 : 500, headers: {}, text: JSON.stringify({ total: { remaining: seen.remaining } }) } }))
   on('session.model', () => ({ value: 'claude-opus-5-6' }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: opts.tokens, window: 1_000_000 }, rateLimits: [] } }))
-  on('process.run', (_: unknown, e: any) => ({ value: { exitCode: 0, stdout: (JSON.stringify(e).includes('cat-file') ? opts.sizes : opts.listing) ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  const git = (call: string) => (call.includes('rev-parse') ? (opts.repo ? '/proj/.git\n/proj\n\n' : '') : call.includes('hash-object') ? 'sum1\n' : call.includes('cat-file') ? opts.sizes : opts.listing)
+  if (opts.repo) on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: 0, isLink: false } }))
+  on('process.run', (_: unknown, e: any) => ({ value: { exitCode: 0, stdout: git(JSON.stringify(e)) ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
   on('agent.spawn', (_: unknown, e: any) => {
     seen.spawned.push(e)
     if (opts.isSpawnRefused) return { deny: 'no' }
@@ -291,6 +293,25 @@ test('/bhop scan asks in the pane; cancel sends nothing', async ($, on) => {
   await pane.press({ key: 'scan-cancel' })
   expect(await pane.find({ key: 'scan' })).toBeUndefined()
   expect(seen.spawned.length).toBe(0)
+  await pane.unmount()
+})
+
+test('the pane counts what main judged false before; --fresh and forget look again', async ($, on) => {
+  const row = { scan: 'scan', file: 'src/a.ts', line: 1, kind: 'k', how: 'HOW_31', why: 'WHY_31', at: Date.UTC(2026, 11, 3), sums: { 'src/a.ts': 'sum1' } }
+  const seen = engine(on, { key: 'K', listing: LISTING, sizes: SIZES, repo: true, saved: [row, { ...row, scan: 'bugs' }] })
+  const said = { type: 'Text', text: /아님으로 판정한 1개는 다시 찾지 않습니다/ } as const
+  await $.command.run({ command: 'bhop', args: 'scan --fresh' })
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find(said)).toBeUndefined()
+  await $.command.run({ command: 'bhop', args: 'scan' })
+  expect(await pane.find(said)).toBeDefined()
+  await pane.press({ key: 'scan-start' })
+  const told = seen.spawned.map(e => e.prompt).filter(p => p.includes('HOW_31'))
+  expect(told.length).toBe(1)
+  expect(told[0]).not.toContain('WHY_31')
+  expect((await $.command.run({ command: 'bhop', args: 'forget' })).text).toContain('2개를 잊었습니다')
+  expect(seen.saved).toEqual([])
+  expect((await $.command.run({ command: 'bhop', args: 'forget' })).text).toContain('기억한 후보가 없습니다')
   await pane.unmount()
 })
 
