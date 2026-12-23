@@ -263,6 +263,10 @@ test('refresh reads the balance again; a failed read keeps the last figure', asy
   seen.remaining = 6000
   await pane.press({ key: 'refresh' })
   expect(await pane.find({ type: 'Text', text: /^6,000$/ })).toBeDefined()
+  // no figure is not a balance of none
+  seen.remaining = null as any
+  await pane.press({ key: 'refresh' })
+  expect(await pane.find({ type: 'Text', text: /^6,000$/ })).toBeDefined()
   seen.isOnline = false
   await pane.press({ key: 'refresh' })
   expect(await pane.find({ type: 'Text', text: /^6,000$/ })).toBeDefined()

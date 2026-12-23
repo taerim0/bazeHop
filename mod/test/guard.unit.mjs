@@ -46,6 +46,28 @@ test('history: tool calls on blocked paths and blocked folders spelled out', () 
   assert.deepEqual(blockedInHistory([{ role: 'user', content: 'a .env file is fine to talk about' }], rules), [])
 })
 
+test('a relative line of ~/.bhop/blocked is a path of the project', () => {
+  for (const line of ['private/keys.txt', './private', 'private/', 'private\\keys.txt']) {
+    const block = parseRules(line, HOME, 'C:\\Users\\me\\proj')
+    for (const p of ['private/keys.txt', 'C:/Users/me/proj/private/keys.txt', './src/../private/keys.txt']) assert.equal(blockedBy(p, block), line, `${line}: ${p}`)
+    for (const p of ['C:/Users/me/other/private/keys.txt', 'privateer/a', 'src/private.ts']) assert.equal(blockedBy(p, block), undefined, `${line}: ${p}`)
+    assert.equal(blockedTool('Bash', { command: 'cat private/keys.txt' }, block), line)
+    // The word alone, in another place, is no path of it.
+    assert.equal(blockedTool('Bash', { command: 'git commit -m "make it private/internal"' }, parseRules('private/keys.txt', HOME, 'C:/Users/me/proj')), undefined)
+    assert.equal(blockedTool('Bash', { command: 'npm run privately' }, block), undefined)
+  }
+  // Without a project to start from, it is that path anywhere.
+  assert.equal(blockedBy('/x/private/keys.txt', parseRules('private/keys.txt', HOME)), 'private/keys.txt')
+})
+
+test('a blocked folder spelled out ends where its name does', () => {
+  const says = text => blockedInHistory([{ role: 'user', content: text }], rules)
+  for (const text of ['C:/Users/me/.baze', 'C:\\Users\\me\\.baze\\x', 'C:/Users/me/.baze를 보면', '(C:/Users/me/.baze)', 'in C:/Users/me/.baze.', 'C:/Users/me/.baze\nnext', 'C:/Users/me/.bazehop and C:/Users/me/.baze/x']) assert.deepEqual(says(text), ['~/.baze'], text)
+  for (const text of ['C:/Users/me/.bazehop/x', 'C:/Users/me/.baze-old', 'C:/Users/me/.baze.bak', 'C:/Users/me/.baze_1']) assert.deepEqual(says(text), [], text)
+  assert.equal(blockedTool('Bash', { command: 'ls ~/.bazehop' }, rules), undefined)
+  for (const command of ['ls ~/.baze', 'ls ~/.baze*', 'cat "$HOME/.baze/credentials.json"', 'cd ~/.baze;ls', 'ls ~/.baze && x']) assert.equal(blockedTool('Bash', { command }, rules), '~/.baze', command)
+})
+
 test('a writing tool is judged by its path too', () => {
   const rules = parseRules(undefined, '/home/u')
   for (const tool of ['Write', 'Edit']) assert.equal(blockedTool(tool, { file_path: '/proj/.env' }, rules), '.env')

@@ -76,7 +76,7 @@ function server(name, answer) {
       if (spawns) answer.spawned = true
       if (answer.mainCalls && body.includes(MAIN_SECRET) && !body.includes('tool_result')) return sse(res, '', [answer.mainCalls.input], answer.mainCalls.tool)
       if (answer.mainReads && body.includes(MAIN_SECRET) && !body.includes('tool_result')) return sse(res, '', [{ file_path: answer.mainReads }], 'Read')
-      if (isScan(body) && answer.scanReads && !body.includes('tool_result')) return sse(res, '', answer.scanReads.map(file_path => ({ file_path })), 'Read')
+      if (isScan(body) && answer.scanReads && !body.includes('tool_result')) return sse(res, '', (typeof answer.scanReads === 'function' ? answer.scanReads(body) : answer.scanReads).map(file_path => ({ file_path })), 'Read')
       if (isScan(body)) {
         // In auto mode the engine gives agents a tool to report with.
         const hasTool = JSON.parse(body).tools?.some(t => t.name === 'SubagentHandback')
@@ -488,6 +488,13 @@ job(async () => {
     check('scan: main is told which files were not opened', r.personal.some(q => /분석하지 못한 파일 1개.{0,80}src\/b\.py/.test(q.body)))
     if (r.gw[0]) noLeak('scan', r.gw[0])
     if (process.env.E2E_DEBUG) console.log(JSON.stringify(r.results), r.personal.map(q => JSON.parse(q.body).messages.slice(-2).map(m => JSON.stringify(m).slice(0, 700))))
+  })
+  job(async () => {
+    // One agent reads both files, the other only its neighbour's: its own was not analysed.
+    const big = { 'src/a.js': `// ${'x'.repeat(90_000)}\n`, 'src/b.js': `// ${'y'.repeat(90_000)}\n` }
+    const scanReads = body => (body.includes('- src/a.js') ? ['src/a.js', 'src/b.js'] : ['src/a.js'])
+    const r = await scenario('scan opened', { scanReads, scanSays: says([finding]) }, ['/bhop scan --yes'], {}, big, personal => personal.some(q => q.body.includes('SCAN_FINDING_71')))
+    check('scan: a file only another agent opened is not counted as read', r.personal.some(q => /분석하지 못한 파일 1개.{0,80}src\/b\.js/.test(q.body)))
   })
   job(async () => {
     const answer = { scanSays: says([finding]) }
