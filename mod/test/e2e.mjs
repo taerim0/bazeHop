@@ -195,6 +195,9 @@ const check = (name, ok, extra = '') => checks.push({ name, ok, extra })
 const bhopDir = mkdtempSync(join(tmpdir(), 'bhop-e2e-home-'))
 writeFileSync(join(bhopDir, 'baze.md'), `- ${COMMON_RULE}
 `)
+// Where the environment says the key is. The key itself comes from BAZE_API_KEY.
+const bazeDir = mkdtempSync(join(tmpdir(), 'bhop-e2e-baze-'))
+writeFileSync(join(bazeDir, 'credentials.json'), JSON.stringify({ api_key: 'MOVED_KEY_SECRET' }))
 // A blocked folder that projects of some scenarios link to.
 const secretDir = mkdtempSync(join(tmpdir(), 'bhop-e2e-secret-'))
 writeFileSync(join(secretDir, 'note.txt'), 'LINKED_SECRET\n')
@@ -214,6 +217,7 @@ async function scenario(label, gwAnswer, prompts, personalAnswer = {}, files = u
     BAZE_API_KEY: AJOU_KEY,
     BAZE_API_BASE: gw.url,
     BHOP_DIR: bhopDir,
+    BAZE_CONFIG_DIR: bazeDir,
     CLAUDE_CONFIG_DIR: config,
   })
   const steps = Array.isArray(last) ? last.map(s => ({ ...s, isDone: s.isDone && (() => s.isDone(personal.log, gw.log)) })) : last
@@ -502,6 +506,16 @@ job(async () => {
   const answer = { status: 402, balance: 0 }
   const r = await scenario('recovers while off', answer, ['/bhop on', 'one', '/bhop off'], {}, undefined, () => Boolean((answer.balance = 5000)), [], '/bhop panel')
   check('off: a balance that comes back is not announced as a switch', r.gw.length === 1 && r.results.length === 4 && !r.toasts.some(t => t.includes('회복')), JSON.stringify([r.gw.length, r.results, r.toasts]))
+})
+
+// The key and the block list stay closed where the environment moved them
+job(async () => {
+  const paths = [[join(bazeDir, 'credentials.json'), 'MOVED_KEY_SECRET'], [join(bhopDir, 'blocked'), 'bhop-e2e-secret-']]
+  await Promise.all(paths.map(async ([mainReads, secret]) => {
+    const r = await scenario('moved', { mainReads }, ['/bhop on', MAIN_SECRET], {}, undefined, undefined, ['--allowedTools', 'Read'])
+    // The call's own input names the path, so look at what it was answered.
+    check(`moved: ${secret} is not read`, answers(r.gw).includes('차단 경로') && !answers(r.gw).includes(secret), answers(r.gw))
+  }))
 })
 
 // 7. /bhop scan: scanners go to Ajou even while off, and nowhere else
