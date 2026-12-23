@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
 import { gatewayHeaders } from './gateway'
-import { blockedBy, blockedTool, type Block, parseRules, PATH_KEYS, resolvePath } from './guard'
+import { blockedBy, blockedTool, type Block, movedRules, parseRules, PATH_KEYS, resolvePath } from './guard'
 
 // What both the request route (register.tsx) and the scans (run.ts) read from
 // the machine: the Ajou key, the blocked paths, where a link leads.
@@ -74,7 +74,11 @@ export async function loadBlock($: $): Promise<Block> {
   const extra = await readText($, dir && `${dir}/blocked`)
   const root = await $.session.root()
   const block = parseRules(extra, home, root)
-  // Where the home folder is itself a link, a resolved path names the other end.
+  const moved = { baze: await $.env.get('BAZE_CONFIG_DIR'), bhop: await $.env.get('BHOP_DIR') }
+  block.rules.push(...movedRules(moved, { home, root }))
+  // Where one of these folders is itself a link, a resolved path names the other end.
+  const led = { baze: moved.baze && ((await realPath($, moved.baze)) ?? undefined), bhop: moved.bhop && ((await realPath($, moved.bhop)) ?? undefined) }
+  block.rules.push(...movedRules(led, { home, root }))
   const real = home && (await realPath($, home))
   if (real && real !== home) block.rules.push(...parseRules(extra, real, root).rules.filter(r => 'prefix' in r))
   return block

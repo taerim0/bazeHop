@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { blockedBy, blockedInHistory, blockedTool, parseRules, grepGlob, resolvePath } from '../hooks/guard.ts'
+import { blockedBy, blockedInHistory, blockedTool, movedRules, parseRules, grepGlob, resolvePath } from '../hooks/guard.ts'
 
 const HOME = 'C:\\Users\\me'
 const rules = parseRules('# my notes\n~/notes/private\nD:/work/secret\n\nsecrets.*\n', HOME)
@@ -102,6 +102,22 @@ test('a path is judged by where it leads, however it is spelled', () => {
     assert.equal(blockedBy(path, pc), '~/.ssh', path)
     assert.equal(blockedTool('Bash', { command: `cat ${path.replace(/\\/g, '/')}` }, pc), '~/.ssh', path)
   }
+})
+
+test('the key and the rules are blocked where the environment moved them', () => {
+  const at = { home: 'C:/Users/me', root: 'D:/proj' }
+  const block = { ...parseRules('', at.home, at.root), ...at }
+  block.rules.push(...movedRules({ baze: 'D:\\tools\\baze\\', bhop: 'D:/tools/bhop' }, at))
+  for (const path of ['D:/tools/baze/credentials.json', 'd:\\tools\\baze\\x', '../tools/baze/credentials.json']) assert.equal(blockedBy(path, block), 'BAZE_CONFIG_DIR', path)
+  assert.equal(blockedBy('D:/tools/bhop/blocked', block), 'BHOP_DIR/blocked')
+  assert.equal(blockedTool('Bash', { command: 'cat D:/tools/baze/credentials.json' }, block), 'BAZE_CONFIG_DIR')
+  // The rules file is not the whole folder: baze.md is there to be edited.
+  for (const path of ['D:/tools/bhop/baze.md', 'D:/tools/bazehop/a.ts', 'src/a.ts']) assert.equal(blockedBy(path, block), undefined, path)
+  assert.deepEqual(movedRules({}, at), [])
+  // A folder that holds the project is not closed as a whole.
+  const above = { ...at, rules: movedRules({ baze: 'D:/' }, at) }
+  assert.equal(blockedBy('src/a.ts', above), undefined)
+  assert.equal(blockedBy('D:/credentials.json', above), 'BAZE_CONFIG_DIR')
 })
 
 test('a command is read with its home folder, dots, quotes and globs worked out', () => {

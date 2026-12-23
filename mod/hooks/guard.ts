@@ -86,6 +86,24 @@ export function parseRules(extra: string | undefined, home: string | undefined, 
   return { rules, home, root }
 }
 
+/**
+ * The rules for the key's folder and bhop's block list where the environment
+ * put them, beside the default `~/.baze` and `~/.bhop/blocked`. Named by the
+ * variable: the model reads the name. Of a folder that holds the project only
+ * the key's file is closed.
+ */
+export function movedRules(moved: { baze?: string; bhop?: string }, at: { home?: string; root?: string }): Rule[] {
+  const rules: Rule[] = []
+  if (moved.baze) {
+    const dir = resolvePath(moved.baze, at)
+    const root = at.root === undefined ? undefined : resolvePath(at.root, {})
+    const holdsProject = root !== undefined && `${root}/`.startsWith(`${dir}/`)
+    rules.push({ src: 'BAZE_CONFIG_DIR', prefix: holdsProject ? `${dir}/credentials.json` : dir })
+  }
+  if (moved.bhop) rules.push({ src: 'BHOP_DIR/blocked', prefix: `${resolvePath(moved.bhop, at)}/blocked` })
+  return rules
+}
+
 /** The rule `path` falls under, if any. */
 export function blockedBy(path: string, block: Block): string | undefined {
   const p = resolvePath(path, block)
