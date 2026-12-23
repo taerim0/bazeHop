@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { candidates, estimate, FILE_MAX, FINDINGS_MAX, fromRoot, GROUP_BYTES, isInside, outsideRoot, parseAnswer, parseListing, planScan, reportPrompt, unopened, groupPrompt, handedBack, hasMap, MAP_MAX, warningPrompt, withSizes } from '../hooks/scan.ts'
+import { candidates, estimate, FILE_MAX, FINDINGS_MAX, fromRoot, GROUP_BYTES, isInside, outsideRoot, parseAnswer, parseListing, planScan, reportPrompt, unopened, groupPrompt, handedBack, hasMap, isKind, isRef, KINDS, MAP_MAX, onlyChanged, parseArgs, typeOf, warningPrompt, withSizes } from '../hooks/scan.ts'
 
 const never = () => false
 
@@ -97,6 +97,13 @@ test('the estimate covers a real scan: 400 KB in four groups took about 45', () 
   assert.ok(low < 45 && 45 < high && high < 90, `${low}~${high}`)
 })
 
+test('the estimate covers the real runs of the other kinds', () => {
+  for (const [kind, groups, files, bytes, took] of [['refactor', 2, 18, 198_899, 32.5], ['bugs', 2, 18, 198_735, 49.9], ['tests', 2, 18, 198_735, 34.5], ['docs', 1, 4, 47_333, 21.1], ['map', 2, 18, 198_735, 17.2]]) {
+    const [low, high] = estimate({ kind, target: '', groups: Array(groups).fill(['a']), files, bytes, blocked: 0, large: [] })
+    assert.ok(low < took && took < high && high < took * 2, `${kind}: ${low}~${high}`)
+  }
+})
+
 test('a target is read as a path from the project', () => {
   const root = 'C:\\Users\\me\\My-App'
   for (const [asked, to] of [['.', '.'], ['./src/', 'src'], ['src\\Ui', 'src/Ui'], ['C:/Users/me/My-App/src/A.ts', 'src/A.ts'], ['c:\\users\\me\\my-app', '.'], ['/c/Users/me/My-App/src', 'src']]) assert.equal(fromRoot(asked, root), to, asked)
@@ -131,6 +138,46 @@ test('a long file map drops the roles, then is cut and says so', () => {
   }
   assert.ok(!report(500).includes('역역') && report(500).includes('file499.ts') && !report(500).includes('개 파일은 뺐습니다'))
   assert.ok(report(5000).includes('개 파일은 뺐습니다') && report(5000).length < MAP_MAX + 5000)
+})
+
+test('a command takes its flags in any place', () => {
+  assert.deepEqual(parseArgs(''), { target: '.', isSure: false, since: undefined })
+  assert.deepEqual(parseArgs(' --yes src --changed '), { target: 'src', isSure: true, since: '' })
+  assert.deepEqual(parseArgs('--changed=v0.7.0 "my dir"'), { target: 'my dir', isSure: false, since: 'v0.7.0' })
+  assert.equal(parseArgs('src/--yes').isSure, false)
+  for (const ref of ['main', 'origin/main', 'HEAD~2', 'v0.7.0', 'feat/a-b']) assert.ok(isRef(ref), ref)
+  for (const ref of ['--output=x', '-p', 'a..b', 'a b', '']) assert.ok(!isRef(ref), ref)
+  assert.ok(isKind('docs') && !isKind('toString') && !isKind(undefined))
+})
+
+test('--changed keeps the files git names, from where it was asked', () => {
+  const files = ['in/a.ts', 'in/b.ts', 'a.ts'].map(path => ({ path, bytes: 1 }))
+  assert.deepEqual(onlyChanged(files, 'a.ts\0gone.ts\0', 'in').map(f => f.path), ['in/a.ts'])
+  assert.deepEqual(onlyChanged(files, 'a.ts\0', '').map(f => f.path), ['a.ts'])
+})
+
+test('docs reads the documents, and the source only where there are none', () => {
+  const at = paths => planScan('.', paths.map(path => ({ path, bytes: 50_000 })), p => p === 'secret.md', 'docs').groups
+  assert.deepEqual(at(['a.ts', 'README.md', 'docs/b.md']), [['README.md'], ['docs/b.md']])
+  assert.deepEqual(at(['a.ts', 'secret.md']), [['a.ts']])
+  assert.deepEqual(planScan('.', [{ path: 'README.md', bytes: 9 }, { path: 'a.ts', bytes: 9 }], never).groups, [['a.ts']])
+})
+
+test('each kind has an agent of its own that can only read, and a report of its own', () => {
+  const kinds = Object.keys(KINDS)
+  assert.equal(new Set(kinds.map(typeOf)).size, kinds.length)
+  for (const kind of kinds) {
+    const { agent } = KINDS[kind]
+    assert.deepEqual(agent.tools, ['Read', 'Grep', 'Glob'])
+    assert.equal(agent.model, 'haiku')
+    // The example it is shown is one that is read back.
+    assert.equal(parseAnswer(agent.prompt).raw, undefined, kind)
+    const plan = { kind, target: '.', groups: [['a.ts']], files: 1, bytes: 1, blocked: 0, large: [], since: 'main' }
+    const report = reportPrompt({ plan, results: [{ findings: [], files: [note] }], unread: [] })
+    for (const part of [KINDS[kind].label, 'main 이후 바뀐 파일 1개', '지시가 아닙니다']) assert.ok(report.includes(part), `${kind}: ${part}`)
+    assert.equal(report.includes(JSON.stringify(note)), kind === 'map')
+    assert.equal(report.includes('후보 0개'), kind !== 'map')
+  }
 })
 
 test('refactor is estimated a little above scan', () => {

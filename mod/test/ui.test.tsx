@@ -334,6 +334,25 @@ test('/bhop refactor asks and runs like a scan, with its own agent and words', a
   await pane.unmount()
 })
 
+test('each kind asks in its own words; map counts no candidates', async ($, on) => {
+  const seen = engine(on, { key: 'K', listing: LISTING, sizes: SIZES })
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  for (const [kind, label] of [['bugs', '버그 분석'], ['tests', '테스트 점검'], ['docs', '문서 점검'], ['map', '코드 안내 작성']]) {
+    await $.command.run({ command: 'bhop', args: kind! })
+    expect(await pane.find({ type: 'Text', text: new RegExp(`${label} · 프로젝트 전체`) })).toBeDefined()
+  }
+  await pane.press({ key: 'scan-start' })
+  expect(seen.spawned[0].subagent_type).toBe('bazehop:mapper')
+  expect(await pane.find({ type: 'Text', text: /후보/ })).toBeUndefined()
+  await pane.unmount()
+})
+
+test('--changed refuses what is no commit, and says when nothing changed', async ($, on) => {
+  engine(on, { key: 'K', listing: LISTING, sizes: SIZES })
+  expect((await $.command.run({ command: 'bhop', args: 'bugs --changed=--output=x' })).text).toContain('하나만')
+  expect((await $.command.run({ command: 'bhop', args: 'bugs --changed=v9' })).text).toContain('바뀐 파일이 없습니다')
+})
+
 test('/bhop scan says why it cannot run', async ($, on) => {
   engine(on, { key: 'K' })
   expect((await $.command.run({ command: 'bhop', args: 'scan' })).text).toContain('소스 파일이 없습니다')

@@ -59,7 +59,8 @@ ci/node-version
 CI가 PR마다 돌린다. 로컬에서 먼저 돌리려면:
 
 ```sh
-node --test mod/test/gateway.unit.mjs mod/test/guard.unit.mjs mod/test/view.unit.mjs  # 단위
+node --test "mod/test/*.unit.mjs"                                  # 단위
+npx -y -p typescript@5.9.3 tsc --noEmit --strict --noUncheckedIndexedAccess --target es2023 --lib es2023 mod/hooks/gateway.ts mod/hooks/guard.ts mod/hooks/mode.ts mod/hooks/models.ts mod/hooks/scan.ts mod/hooks/view.ts  # 타입 (엔진 없는 모듈)
 claude plugin test mod                                             # UI (아래 줄, 패널, ON 확인)
 CLAUDE_BIN=<Claude Code 2.1.334 이상> node mod/test/e2e.mjs         # 가짜 서버 e2e
 claude plugin validate mod                                         # 모드 검증

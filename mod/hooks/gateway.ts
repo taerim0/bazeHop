@@ -1,5 +1,5 @@
 // Pure request rewrites for the Ajou gateway (DESIGN.md §3.2). No engine
-// imports, so plain Node can test them (mod/test/gateway.test.ts).
+// imports, so plain Node can test them (mod/test/gateway.unit.mjs).
 
 /**
  * CLAUDE.md sections that must never reach the gateway (DESIGN.md §4). Spelled

@@ -1,6 +1,6 @@
 // Blocked paths while bhop sends to Ajou (DESIGN.md §4): which paths a tool
 // call may not touch, and whether the conversation already holds any. Pure, so
-// plain Node can test it (mod/test/gateway.unit.mjs). A guard against slips,
+// plain Node can test it (mod/test/guard.unit.mjs). A guard against slips,
 // not a sandbox: a command can still reach a path it does not spell out.
 
 /** Always blocked; `~/.bhop/blocked` adds more, one per line. */
