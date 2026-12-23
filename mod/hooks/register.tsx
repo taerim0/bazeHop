@@ -266,8 +266,8 @@ type Run = {
   /** Answers that came before their spawn was noted here. */
   early: Map<string, string | undefined>
   results: GroupResult[]
-  /** Paths the agents opened with Read, as they spelled them. */
-  opened: Set<string>
+  /** Paths each agent opened with Read, as it spelled them. */
+  opened: Map<string, Set<string>>
   unread: string[]
   done: number
   stopped: string | null
@@ -327,7 +327,8 @@ async function refreshBalance($: $) {
       timeoutMs: 15000,
     })
     if (!res.ok) return
-    const left = Number(JSON.parse(res.text)?.total?.remaining)
+    // Not `Number`: that makes 0 of a null.
+    const left = Number.parseFloat(JSON.parse(res.text)?.total?.remaining)
     if (!Number.isFinite(left)) return
     await update($, balance, () => left)
     const r = await read($, route)
@@ -715,7 +716,7 @@ async function startScan($: $): Promise<void> {
     return
   }
   const root = await $.session.root()
-  const r: Run = { plan, root, next: 0, starting: 0, live: new Map(), early: new Map(), results: [], opened: new Set(), unread: [], done: 0, stopped: null, problem: null }
+  const r: Run = { plan, root, next: 0, starting: 0, live: new Map(), early: new Map(), results: [], opened: new Map(), unread: [], done: 0, stopped: null, problem: null }
   run = r
   warned.clear()
   await update($, scan, () => viewOf(plan, 'run', r))
@@ -744,15 +745,15 @@ async function launch($: $, r: Run): Promise<void> {
     return
   }
   r.starting--
-  await settle($, r, group, id ? r.early.get(id) : undefined)
+  await settle($, r, group, id, id ? r.early.get(id) : undefined)
 }
 
 /** Takes one group's answer, or none when its agent failed, and goes on. */
-async function settle($: $, r: Run, group: string[], answer: string | undefined): Promise<void> {
+async function settle($: $, r: Run, group: string[], id: string | undefined, answer: string | undefined): Promise<void> {
   if (answer === undefined) r.unread.push(...group)
   else {
     r.results.push(parseAnswer(answer))
-    r.unread.push(...unopened(group, r.opened, r.root))
+    r.unread.push(...unopened(group, (id && r.opened.get(id)) || [], r.root))
   }
   r.done++
   await launch($, r)
@@ -1121,7 +1122,7 @@ export const register: Register = on => {
       const why = (await whyBlocked($, e.tool, input, block)) ?? outsideRoot(e.tool, input, root) ?? (isOut ? String(path) : undefined)
       if (why !== undefined) return { deny: `bhop 분석: 차단 경로나 프로젝트 폴더 밖(${why})은 읽지 않습니다.` }
       const ran = await next(clean(block))
-      if (e.tool === 'Read' && ran.deny === undefined && typeof input.file_path === 'string') run?.opened.add(input.file_path)
+      if (e.tool === 'Read' && ran.deny === undefined && typeof input.file_path === 'string') run?.opened.set(e.agentId, (run.opened.get(e.agentId) ?? new Set()).add(input.file_path))
       return ran
     }
     if (!(await read($, isOn))) return next(e)
@@ -1210,7 +1211,7 @@ export const register: Register = on => {
     const group = r.live.get(id)
     if (group) {
       r.live.delete(id)
-      await settle($, r, group, answer)
+      await settle($, r, group, id, answer)
     } else r.early.set(id, answer)
     return result
   })

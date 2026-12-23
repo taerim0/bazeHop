@@ -173,6 +173,8 @@ Ajou로 보내는 중에는 `.env`, 키 파일, `.npmrc`, `*.tfstate`, `~/.ssh`,
 ```
 # /가 있으면 그 경로와 아래 전부
 ~/notes/private
+# ~나 /, 드라이브로 시작하지 않으면 지금 프로젝트 폴더 기준
+docs/private
 # /가 없으면 파일 이름 패턴
 secrets.*
 ```

@@ -63,7 +63,10 @@ export function resolvePath(path: string, at: { home?: string; root?: string }):
   return out.join('/').toLowerCase()
 }
 
-/** Rules from DEFAULT_BLOCK and the lines of `~/.bhop/blocked` (`#` comments). */
+/**
+ * Rules from DEFAULT_BLOCK and the lines of `~/.bhop/blocked` (`#` comments). A
+ * line with a relative path is one of the project, whichever that is.
+ */
 export function parseRules(extra: string | undefined, home: string | undefined, root?: string): Block {
   const lines = [...DEFAULT_BLOCK, ...(extra ?? '').split(/\r?\n/)]
   const rules: Rule[] = []
@@ -71,8 +74,9 @@ export function parseRules(extra: string | undefined, home: string | undefined, 
     const src = raw.trim()
     if (!src || src.startsWith('#')) continue
     if (src.includes('/') || src.includes('\\')) {
-      if (src.startsWith('~/') && !home) rules.push({ src, tail: `/${norm(src.slice(2))}` })
-      else rules.push({ src, prefix: resolvePath(src, { home }) })
+      const prefix = resolvePath(src, { home, root })
+      if (/^(?:\/|[a-z]:)/.test(prefix)) rules.push({ src, prefix })
+      else rules.push({ src, tail: `/${norm(src).replace(/^(?:~|\.)\//, '')}` })
     } else {
       const re = src.toLowerCase().replace(/[.+^${}()|[\]]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')
       rules.push({ src, name: new RegExp(`^${re}$`) })
@@ -138,6 +142,17 @@ export function blockedTool(tool: string, input: Input, block: Block): string | 
   return undefined
 }
 
+/**
+ * Whether `text` spells the path `prefix`, or one under it: `~/.baze` is not in
+ * `~/.bazehop`. A full stop or a Korean particle right after it still counts.
+ */
+function spells(text: string, prefix: string): boolean {
+  for (let i = text.indexOf(prefix); i !== -1; i = text.indexOf(prefix, i + 1)) {
+    if (!/^(?:[a-z0-9_-]|\.[a-z0-9])/.test(text.slice(i + prefix.length, i + prefix.length + 2))) return true
+  }
+  return false
+}
+
 /** `src` as a glob of any case, with no character that parts or groups globs. */
 const anyCase = (src: string) => src.replace(/[\s,[\]{}!]/g, '?').replace(/[a-z]/gi, c => `[${c.toLowerCase()}${c.toUpperCase()}]`)
 
@@ -170,7 +185,7 @@ function blockedCommand(command: string, block: Block): string | undefined {
     .replace(HOME_IN_TEXT, (_, before: string) => `${before}${home ? resolvePath(home, {}) : '~'}`)
   const isAtHome = spelled !== norm(bare) || (home !== undefined && spelled.includes(resolvePath(home, {})))
   for (const r of block.rules) {
-    if ('prefix' in r && spelled.includes(r.prefix)) return r.src
+    if ('prefix' in r && spells(spelled, r.prefix)) return r.src
   }
   const words = [command.split(/[\s"'`;|&<>()=]+/), bare.split(/[\s;|&<>()=]+/)].flat()
   for (const word of new Set(words)) {
@@ -210,5 +225,5 @@ export function blockedInHistory(messages: unknown, block: Block): string[] {
 
 function blockedTextAll(text: string, rules: readonly Rule[]): string[] {
   const t = norm(text)
-  return rules.filter((r): r is Rule & { prefix: string } => 'prefix' in r && t.includes(r.prefix)).map(r => r.src)
+  return rules.filter((r): r is Rule & { prefix: string } => 'prefix' in r && spells(t, r.prefix)).map(r => r.src)
 }
