@@ -123,6 +123,8 @@ test('bazeRules joins the common and the project file, or gives nothing', () => 
 test('bazeRules cuts a very long baze.md', () => {
   const out = bazeRules('x'.repeat(RULES_MAX * 2), undefined)
   assert.ok(out.length < RULES_MAX + 500)
+  // An emoji on the cut, whatever the heading before it takes up.
+  for (const pad of ['', 'x']) assert.ok(bazeRules(pad + '😀'.repeat(RULES_MAX), undefined).isWellFormed())
 })
 
 test('gatewayBody puts the rules last in system and keeps cache breakpoints', () => {

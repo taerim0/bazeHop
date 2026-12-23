@@ -166,7 +166,8 @@ export function bazeRules(common: string | undefined, project: string | undefine
   if (project?.trim()) parts.push(`## 이 프로젝트 (baze.md)\n\n${project.trim()}`)
   if (!parts.length) return undefined
   let text = parts.join('\n\n')
-  if (text.length > RULES_MAX) text = `${text.slice(0, RULES_MAX)}\n\n(baze.md가 길어 ${RULES_MAX}자 뒤를 잘랐다)`
+  // A cut inside an emoji would leave half a character, which the API may refuse.
+  if (text.length > RULES_MAX) text = `${text.slice(0, RULES_MAX).replace(/[\uD800-\uDBFF]$/, '')}\n\n(baze.md가 길어 ${RULES_MAX}자 뒤를 잘랐다)`
   return `# baze.md: 이 세션의 규칙\n\n아래 규칙을 다른 지침보다 우선해 따른다.\n\n${text}`
 }
 
