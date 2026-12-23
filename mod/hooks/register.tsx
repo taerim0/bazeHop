@@ -99,6 +99,15 @@ async function loadCred($: $): Promise<Cred | undefined> {
 
 const gateway = (c: Cred) => `${c.host}/v1/gateway`
 
+/** A model request as it goes to Ajou. `body` is `gatewayBody`'s, already made safe. */
+function toGateway<E extends { init?: { headers?: unknown } }>(e: E, url: URL, cred: Cred, body: string) {
+  return {
+    ...e,
+    url: `${gateway(cred)}/claude${url.pathname}${url.search}`,
+    init: { ...e.init, headers: gatewayHeaders(e.init?.headers as Record<string, string> | undefined, cred.key), body, compress: undefined },
+  }
+}
+
 async function homeDir($: $): Promise<string | undefined> {
   return (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
 }
@@ -114,10 +123,15 @@ async function readText($: $, path: string | undefined): Promise<string | undefi
 
 type RulePaths = { common?: string; project?: string }
 
-/** Where the common and the project baze.md live (BHOP_DIR moves the common one). */
-async function rulePaths($: $): Promise<RulePaths> {
+/** The person's bhop folder: the common baze.md and `blocked`. BHOP_DIR moves it. */
+async function bhopDir($: $): Promise<string | undefined> {
   const home = await homeDir($)
-  const dir = (await $.env.get('BHOP_DIR')) ?? (home ? `${home}/.bhop` : undefined)
+  return (await $.env.get('BHOP_DIR')) ?? (home ? `${home}/.bhop` : undefined)
+}
+
+/** Where the common and the project baze.md live. */
+async function rulePaths($: $): Promise<RulePaths> {
+  const dir = await bhopDir($)
   return { common: dir && `${dir}/baze.md`, project: `${await $.session.root()}/baze.md` }
 }
 
@@ -134,7 +148,7 @@ async function refreshRules($: $): Promise<RulesInfo> {
 /** Blocked-path rules: the defaults and `~/.bhop/blocked` (DESIGN.md §4). */
 async function loadBlock($: $): Promise<Block> {
   const home = await homeDir($)
-  const dir = (await $.env.get('BHOP_DIR')) ?? (home ? `${home}/.bhop` : undefined)
+  const dir = await bhopDir($)
   const extra = await readText($, dir && `${dir}/blocked`)
   const root = await $.session.root()
   const block = parseRules(extra, home, root)
@@ -1231,11 +1245,7 @@ export const register: Register = on => {
         run.problem ??= problem
         return refused(problem)
       }
-      const sent = await next({
-        ...e,
-        url: `${gateway(key)}/claude${url.pathname}${url.search}`,
-        init: { ...e.init, headers: gatewayHeaders(e.init?.headers as Record<string, string> | undefined, key.key), body: safe, compress: undefined },
-      })
+      const sent = await next(toGateway(e, url, key, safe))
       if (sent.deny !== undefined) return refused('게이트웨이로 보내지 못했습니다.')
       if (!FALLBACK.has(sent.value.status)) return sent
       const why = sent.value.status === 402 ? 'Ajou 크레딧이 소진됨' : `Ajou 키 오류 ${sent.value.status}`
@@ -1263,16 +1273,7 @@ export const register: Register = on => {
       return next(e)
     }
 
-    const routed = await next({
-      ...e,
-      url: `${gateway(cred)}/claude${url.pathname}${url.search}`,
-      init: {
-        ...e.init,
-        headers: gatewayHeaders(e.init?.headers as Record<string, string> | undefined, cred.key),
-        body,
-        compress: undefined,
-      },
-    })
+    const routed = await next(toGateway(e, url, cred, body))
     if (routed.deny !== undefined) return next(e)
 
     const status = routed.value.status

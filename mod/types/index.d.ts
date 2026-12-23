@@ -38,7 +38,7 @@ export type ScanView = {
 /** A model Ajou serves to Claude Code; prices are credits per 1,000 tokens. */
 export type Model = { id: string; name: string; input: number | null; output: number | null; cacheWrite: number | null; cacheWrite1h: number | null }
 
-/** What sending a conversation to Ajou for the first time takes. */
+/** What sending a conversation to Ajou for the first time takes; no credits where the model's price is not known. */
 export type FirstCost = { tokens: number; low: number | null; high: number | null }
 
 declare module 'claude-code' {
