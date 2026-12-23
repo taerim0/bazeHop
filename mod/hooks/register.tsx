@@ -25,6 +25,7 @@ import {
   addScanner,
   doneText,
   endScanner,
+  forgetCommand,
   handOver,
   isScanner,
   judgeCall,
@@ -39,6 +40,7 @@ import {
   stopScan,
   takeReport,
 } from './run'
+import { takeVerdicts } from './recall'
 import { daysToReset, isWide, MONTHLY, percentLeft, perDay, RING, ringSvg } from './view'
 import type { Route, RulesInfo, Switch } from '../types'
 
@@ -431,7 +433,13 @@ async function tellGuide($: $): Promise<void> {
 async function finishScan($: $, over: Run | undefined): Promise<void> {
   if (!over) return
   await refreshBalance($)
-  handOver($, over)
+  await handOver($, over)
+}
+
+/** Keeps what main's report judged false, and says so. A failure costs only that. */
+async function keepVerdicts($: $, report: string): Promise<void> {
+  const kept = await takeVerdicts($, report).catch(() => 0)
+  if (kept) $.ui.toast(`bhop: 아님으로 판정한 후보 ${kept}개를 다음 분석부터 찾지 않습니다.`)
 }
 
 /** The answer a scanner's request gets instead of the personal account's. */
@@ -444,7 +452,7 @@ const refused = (why: string) => ({
   },
 })
 
-/** `/bhop scan [경로] [--changed] [--yes]`, and its kin alike; the message to show. */
+/** `/bhop scan [경로] [--changed] [--fresh] [--yes]`, and its kin alike; the message to show. */
 async function scanCommand($: $, kind: ScanKind, args: string): Promise<string> {
   const asked = parseArgs(args)
   const { problem, guessed } = await planTarget($, asked, kind)
@@ -462,8 +470,8 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'bhop',
-      description: 'bazehop: Ajou 크레딧을 먼저 사용합니다 (on | off | mode | model | scan | refactor | bugs | tests | docs | map | status | panel)',
-      argumentHint: 'on | off | mode ajou-first|subagents|subagents-auto | model [이름] | scan|refactor|bugs|tests|docs|map [경로] [--changed] | status | panel',
+      description: 'bazehop: Ajou 크레딧을 먼저 사용합니다 (on | off | mode | model | scan | refactor | bugs | tests | docs | map | forget | status | panel)',
+      argumentHint: 'on | off | mode ajou-first|subagents|subagents-auto | model [이름] | scan|refactor|bugs|tests|docs|map [경로] [--changed] [--fresh] | forget [경로] | status | panel',
     })
     try {
       await $.agent.register(READER)
@@ -494,6 +502,7 @@ export const register: Register = on => {
     const arg = e.args.trim().toLowerCase()
     const kind = arg.split(/\s/)[0]
     if (isKind(kind)) return { text: await scanCommand($, kind, e.args.trim().slice(kind.length)) }
+    if (kind === 'forget') return { text: await forgetCommand($, e.args.trim().slice(kind.length)) }
     if (arg === 'on' || arg === 'on force') {
       const text = await turnOn($, arg === 'on force')
       if (await read($, confirm)) await openPane($)
@@ -520,7 +529,7 @@ export const register: Register = on => {
       const where = whereText(await read($, isOn), await read($, route), await read($, mode))
       return { text: `bhop ${where}${b === null ? '' : ` · Ajou 잔액 ${fmt(b)}`}\n서브에이전트 모델: ${picked === null ? '그대로' : modelName(picked)}\nbaze.md: ${rulesText(info)} (${info.common ?? '?'})` }
     }
-    return { text: '사용법: /bhop on | off | mode | model | scan | refactor | bugs | tests | docs | map | status | panel' }
+    return { text: '사용법: /bhop on | off | mode | model | scan | refactor | bugs | tests | docs | map | forget | status | panel' }
   })
 
   // One item in the footer under the prompt, beside the engine's own labels;
@@ -718,6 +727,7 @@ export const register: Register = on => {
                 <Text>파일 {s.files}개를 에이전트 {s.groups}개가 읽습니다.</Text>
                 {kindOf(s).about && <Text>{kindOf(s).about}</Text>}
                 <Text>예상 {s.low}~{s.high}크레딧{b === null ? '' : ` (남은 ${fmt(b)})`}</Text>
+                {(s.known ?? 0) > 0 && <Text size="caption" dimColor>지난번에 아님으로 판정한 {s.known}개는 다시 찾지 않습니다. (--fresh로 다시 찾기)</Text>}
                 {s.blocked + s.large > 0 && <Text size="caption" dimColor>제외: 차단 경로 {s.blocked}개, 너무 큰 파일 {s.large}개</Text>}
                 <Text color="warning">시작하면 이 코드가 Ajou 게이트웨이로 전송됩니다.</Text>
               </Box>
@@ -834,6 +844,7 @@ export const register: Register = on => {
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
     if (e.agentId !== undefined) await finishScan($, await endScanner($, e.agentId, e.reason === 'answer' ? e.answer : undefined))
+    else if (e.reason === 'answer') await keepVerdicts($, e.answer)
     return result
   })
 

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { candidates, estimate, FILE_MAX, FINDINGS_MAX, fromRoot, GROUP_BYTES, isInside, outsideRoot, parseAnswer, parseListing, planScan, refusalText, reportPrompt, unopened, groupPrompt, handedBack, hasMap, isKind, isRef, KINDS, MAP_MAX, onlyChanged, parseArgs, typeOf, warningPrompt, withSizes } from '../hooks/scan.ts'
+import { candidates, estimate, FILE_MAX, FINDINGS_MAX, fromRoot, GROUP_BYTES, isInside, outsideRoot, parseAnswer, parseListing, planScan, ranked, refusalText, reportPrompt, unopened, groupPrompt, handedBack, hasMap, isKind, isRef, KINDS, MAP_MAX, onlyChanged, parseArgs, typeOf, warningPrompt, withSizes } from '../hooks/scan.ts'
 
 const never = () => false
 
@@ -12,6 +12,19 @@ test('the listing drops links, submodules and files above the root', () => {
   const files = parseListing(out)
   assert.deepEqual(files.map(f => f.path), ['src/a.ts', '공백 있는.sh', 'm.ts'])
   assert.deepEqual(withSizes(files, '10\n3\n'), [{ path: 'src/a.ts', bytes: 10 }, { path: '공백 있는.sh', bytes: 3 }, { path: 'm.ts', bytes: 0 }])
+})
+
+test('candidates are numbered as ranked, with the earlier reason where there is one', () => {
+  const f = (file, severity) => ({ file, line: 1, kind: 'k', severity, how: 'h', evidence: 'e' })
+  const results = [{ findings: [f('low.ts', 'low')] }, { findings: [f('high.ts', 'high')] }]
+  assert.deepEqual(ranked({ results }).map(x => x.file), ['high.ts', 'low.ts'])
+  const plan = planScan('.', [{ path: 'low.ts', bytes: 1 }], never, 'bugs')
+  const report = reportPrompt({ plan, results, unread: [], before: [undefined, 'WHY_5'], ending: 'ENDING_5' })
+  assert.match(report, /"no": 1,\s+"file": "high\.ts"/)
+  assert.match(report, /"no": 2,\s+"file": "low\.ts"[^}]*"before": "WHY_5"/)
+  assert.ok(report.includes('ENDING_5') && report.includes('before가 있는'))
+  const plain = reportPrompt({ plan, results, unread: [] })
+  assert.ok(!plain.includes('before'))
 })
 
 test('the plan keeps source, and counts what it leaves out', () => {
@@ -152,6 +165,7 @@ test('a command takes its flags in any place', () => {
   assert.deepEqual(parseArgs(' --yes src --changed '), { target: 'src', isSure: true, since: '' })
   assert.deepEqual(parseArgs('--changed=v0.7.0 "my dir"'), { target: 'my dir', isSure: false, since: 'v0.7.0' })
   assert.equal(parseArgs('src/--yes').isSure, false)
+  assert.deepEqual(parseArgs('--fresh src'), { target: 'src', isSure: false, since: undefined, isFresh: true })
   for (const ref of ['main', 'origin/main', 'HEAD~2', 'v0.7.0', 'feat/a-b']) assert.ok(isRef(ref), ref)
   for (const ref of ['--output=x', '-p', 'a..b', 'a b', '']) assert.ok(!isRef(ref), ref)
   assert.ok(isKind('docs') && !isKind('toString') && !isKind(undefined))

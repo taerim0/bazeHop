@@ -84,6 +84,7 @@ function server(name, answer) {
         return hasTool ? sse(res, '', [{ message: answer.scanSays }], 'SubagentHandback') : sse(res, answer.scanSays)
       }
       if (answer.calls && body.includes(AGENT_TASK) && !body.includes('tool_result')) return sse(res, '', [answer.calls.input], answer.calls.tool)
+      if (answer.reports && body.includes('진짜인지 확인해')) return sse(res, answer.reports)
       sse(res, `FROM_${name}`, spawns, undefined, answer.inputTokens)
     })
   })
@@ -92,7 +93,8 @@ function server(name, answer) {
 
 /**
  * `isDone` keeps the session open past the last answer, 15 s at most, for work of
- * its own; `last` is one more prompt a moment after that.
+ * its own; `last` is one more prompt a moment after that, or several, each
+ * `{ text, isDone, edit }` with an own `isDone` and a change to the project's folder first.
  */
 function run(prompts, env, files = {}, isDone = () => true, flags = [], last = undefined) {
   const cwd = mkdtempSync(join(tmpdir(), 'bhop-e2e-'))
@@ -113,6 +115,8 @@ function run(prompts, env, files = {}, isDone = () => true, flags = [], last = u
     for (const at of files['has-repos']?.split(' ').filter(Boolean) ?? ['.']) {
       execFileSync('git', ['init', '-q'], { cwd: join(cwd, at) })
       execFileSync('git', ['add', '-f', '.'], { cwd: join(cwd, at), stdio: 'ignore' })
+      // `has-new`: a file that is there, but not yet added.
+      if (files['has-new']) execFileSync('git', ['rm', '-q', '--cached', files['has-new']], { cwd: join(cwd, at) })
       if (files['has-commit']) {
         // `has-commit`: all is committed on main, then that one file changes.
         const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: join(cwd, at), stdio: 'ignore' })
@@ -136,13 +140,16 @@ function run(prompts, env, files = {}, isDone = () => true, flags = [], last = u
       else if (!isDone()) setTimeout(close, 100)
       else if (last === undefined) child.stdin.end()
       else {
-        const text = last
-        last = undefined
+        const steps = [last].flat()
+        const step = typeof steps[0] === 'string' ? { text: steps[0] } : steps[0]
+        last = steps.length > 1 ? steps.slice(1) : undefined
         isDone = () => false
         setTimeout(() => {
           const before = results.length
-          isDone = () => results.length > before
-          child.stdin.write(line(text))
+          step.edit?.(cwd)
+          isDone = () => results.length > before && (step.isDone?.() ?? true)
+          closeBy = undefined
+          child.stdin.write(line(step.text))
         }, 1500)
         setTimeout(close, 100)
       }
@@ -209,7 +216,8 @@ async function scenario(label, gwAnswer, prompts, personalAnswer = {}, files = u
     BHOP_DIR: bhopDir,
     CLAUDE_CONFIG_DIR: config,
   })
-  const r = await run(prompts, env, files, isDone && (() => isDone(personal.log, gw.log)), flags, last)
+  const steps = Array.isArray(last) ? last.map(s => ({ ...s, isDone: s.isDone && (() => s.isDone(personal.log, gw.log)) })) : last
+  const r = await run(prompts, env, files, isDone && (() => isDone(personal.log, gw.log)), flags, steps)
   personal.close()
   gw.close()
   return { label, ...r, personal: personal.log, gw: gw.log }
@@ -571,6 +579,29 @@ job(async () => {
       if (r.gw[0]) noLeak(kind, r.gw[0])
     })
   }
+  job(async () => {
+    // Judged false once: not looked for again, until a file it rests on changes.
+    const two = [{ ...finding, how: 'HOW_FALSE_64' }, { ...finding, file: 'src/b.py', kind: 'KIND_REAL_65', severity: 'low', how: 'HOW_REAL_65' }]
+    const reports = '확인됨: 하나\n\n### 다음부터 찾지 않을 후보\n- #1 src/c.js에서 이미 막음 WHY_66'
+    const reported = n => p => p.filter(q => q.body.includes('진짜인지 확인해')).length >= n
+    const r = await scenario(
+      'remembered', { scanSays: says(two) }, ['/bhop scan --yes'], { reports }, { ...files, 'src/c.js': 'const C = 1\n', 'has-new': 'src/c.js' }, reported(1), [],
+      [
+        { text: '/bhop scan --yes', isDone: reported(2) },
+        { text: '/bhop scan --yes', isDone: reported(3), edit: cwd => writeFileSync(join(cwd, 'src/c.js'), 'const C = 2\n') },
+        { text: '/bhop forget' },
+        { text: '/bhop forget' },
+      ],
+    )
+    const [first, again, after] = r.gw.map(q => q.body)
+    check('memory: the first analysis is told of nothing', r.gw.length === 3 && !first?.includes('지난번에 확인해 보니'), `${r.gw.length} requests`)
+    check('memory: the next is told of the false candidate, not of the real one', again?.includes('HOW_FALSE_64') && !again.includes('HOW_REAL_65'))
+    check("memory: main's reason does not go to Ajou", !r.gw.some(q => q.body.includes('WHY_66')))
+    const second = r.personal.filter(q => q.body.includes('진짜인지 확인해'))[1]?.body ?? ''
+    check('memory: one found again reaches main with the earlier reason', /before[^}]{0,40}WHY_66/.test(second))
+    check('memory: a change to a file the reason names ends it, also to one not yet added', after !== undefined && !after.includes('HOW_FALSE_64'))
+    check('memory: the person is told, and may clear it', r.toasts.some(t => t.includes('후보 1개를 다음 분석부터')) && r.results.some(t => t.includes('잊었습니다')) && r.results.at(-1).includes('기억한 후보가 없습니다'), JSON.stringify([r.toasts, r.results]))
+  })
   job(async () => {
     const r = await scenario('changed', { scanSays: says([finding]) }, ['/bhop bugs --yes --changed'], {}, { ...files, 'has-commit': 'src/a.js' }, personal => personal.some(q => q.body.includes('SCAN_FINDING_71')))
     check('--changed: only the changed file is given', r.gw[0]?.body.includes('- src/a.js') && !r.gw[0].body.includes('- src/b.py'), JSON.stringify(r.results))

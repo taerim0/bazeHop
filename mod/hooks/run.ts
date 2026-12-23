@@ -3,6 +3,8 @@ import { atom, read, update } from 'claude-code'
 import { gatewayBody } from './gateway'
 import { blockedBy, type Block } from './guard'
 import { type Cred, connectors, type $, FALLBACK, loadBlock, loadCred, LOGIN, realPath, whyBlocked } from './io'
+import { askVerdicts, type Dismissed, priorOf, toldBefore } from './memory'
+import { forget, inRepo, markAsked, noteAsked, recall, type Repo, repoOf } from './recall'
 import {
   AT_ONCE,
   candidates,
@@ -20,12 +22,15 @@ import {
   onlyChanged,
   outsideRoot,
   parseAnswer,
+  parseArgs,
   parseListing,
   planScan,
+  ranked,
   refusalText,
   reportPrompt,
   type ScanArgs,
   type ScanKind,
+  type ScanOutcome,
   type ScanPlan,
   type Tracked,
   typeOf,
@@ -46,13 +51,18 @@ const REPO_DIRS_MAX = 400
 /** `/bhop scan` or its kin as the pane shows it; the run itself is in memory. */
 const scan = atom({ plugin: 'bazehop', key: 'scan' } as const, null as ScanView | null)
 
-/** A scan waiting for the pane's answer. */
-let planned: ScanPlan | undefined
+/** A scan waiting for the pane's answer; `isFresh` looks again for what main judged false. */
+type Planned = { plan: ScanPlan; repo?: Repo; isFresh: boolean }
+let planned: Planned | undefined
 
 /** One run, while it goes and, once over, as `handOver` takes it. */
 export type Run = {
   plan: ScanPlan
   root: string
+  repo?: Repo
+  /** What main judged false before and still holds; the agents are told unless `isFresh`. */
+  prior: Dismissed[]
+  isFresh: boolean
   /** The next group to start. */
   next: number
   /** Groups being started, and the files of each agent at work. */
@@ -79,7 +89,7 @@ const scanners = new Set<string>()
 /** The engine's warnings on their reports already passed on, once each a run. */
 const warned = new Set<string>()
 
-const viewOf = (plan: ScanPlan, phase: ScanView['phase'], r?: Run): ScanView => {
+const viewOf = (plan: ScanPlan, phase: ScanView['phase'], r?: Run, known = 0): ScanView => {
   const [low, high] = estimate(plan)
   const outcome = r && { plan, results: r.results, unread: r.unread }
   return {
@@ -91,6 +101,7 @@ const viewOf = (plan: ScanPlan, phase: ScanView['phase'], r?: Run): ScanView => 
     groups: plan.groups.length,
     blocked: plan.blocked,
     large: plan.large.length,
+    known,
     low,
     high,
     done: r?.done ?? 0,
@@ -195,7 +206,7 @@ async function placeOf($: $, target: string): Promise<{ at: string; spec: string
  * the project is no repository but holds one, that one is meant and `guessed`,
  * as the person did not name it.
  */
-export async function planTarget($: $, { target: asked, since }: ScanArgs, kind: ScanKind): Promise<{ problem?: string; guessed?: string }> {
+export async function planTarget($: $, { target: asked, since, isFresh = false }: ScanArgs, kind: ScanKind): Promise<{ problem?: string; guessed?: string }> {
   if (run) return { problem: `bhop: 이미 ${KINDS[run.plan.kind].label}을 하고 있습니다.` }
   if (!(await loadCred($))) return { problem: `bhop: Ajou 키가 없습니다. 먼저 ${LOGIN}을 실행해 주십시오.` }
   const root = await $.session.root()
@@ -248,23 +259,45 @@ export async function planTarget($: $, { target: asked, since }: ScanArgs, kind:
   if (plan.groups.length > GROUPS_MAX) {
     return { problem: `bhop: 범위가 너무 넓습니다(파일 ${plan.files}개, 예상 ${estimate(plan).join('~')}크레딧). /bhop ${kind} src처럼 폴더를 지정해 주십시오.` }
   }
-  planned = plan
-  await update($, scan, () => viewOf(plan, 'ask'))
+  const repo = kind === 'map' ? undefined : await repoOf($, at)
+  const known = isFresh ? 0 : knownIn(plan.groups.flat(), repo, await recall($, repo, kind)).length
+  planned = { plan, repo, isFresh }
+  await update($, scan, () => viewOf(plan, 'ask', undefined, known))
   return isGuessed ? { guessed: plan.target } : {}
 }
 
+/** `/bhop forget [경로]`: forgets what main judged false in that repository; the message to show. */
+export async function forgetCommand($: $, args: string): Promise<string> {
+  const place = await placeOf($, fromRoot(parseArgs(args).target, await $.session.root()) ?? '..').catch(() => undefined)
+  const repo = place && (await repoOf($, place.at))
+  if (!repo) return 'bhop: git 저장소를 찾지 못했습니다. /bhop forget 폴더처럼 저장소 폴더를 지정해 주십시오.'
+  try {
+    const gone = await forget($, repo)
+    return gone ? `bhop: 이 저장소에서 아님으로 판정한 후보 ${gone}개를 잊었습니다. 다음 분석부터 다시 찾습니다.` : 'bhop: 이 저장소에는 기억한 후보가 없습니다.'
+  } catch {
+    return 'bhop: 기억을 지우지 못했습니다. 다시 실행해 주십시오.'
+  }
+}
+
+/** Those of `prior` about `files`, by their path from the project. */
+const knownIn = (files: readonly string[], repo: Repo | undefined, prior: readonly Dismissed[]): Dismissed[] =>
+  repo ? files.flatMap(p => prior.filter(d => d.file === inRepo(repo, p)).map(d => ({ ...d, file: p }))) : []
+
 /** Starts the planned scan; the run, if it is over already. */
 export async function startScan($: $): Promise<Run | undefined> {
-  const plan = planned
+  const p = planned
   planned = undefined
-  if (!plan || run) {
+  if (!p || run) {
     if (!run) await update($, scan, () => null)
     return undefined
   }
   const root = await $.session.root()
-  const r: Run = { plan, root, next: 0, starting: 0, live: new Map(), early: new Map(), results: [], opened: new Map(), unread: [], done: 0, stopped: null, problem: null }
+  const { plan, repo, isFresh } = p
+  const r: Run = { plan, root, repo, prior: [], isFresh, next: 0, starting: 0, live: new Map(), early: new Map(), results: [], opened: new Map(), unread: [], done: 0, stopped: null, problem: null }
   run = r
   warned.clear()
+  // Read again: files may have changed while the pane asked.
+  r.prior = await recall($, repo, plan.kind)
   await update($, scan, () => viewOf(plan, 'run', r))
   const ended = await Promise.all(Array.from({ length: Math.min(AT_ONCE, plan.groups.length) }, () => launch($, r)))
   return ended.find(over => over !== undefined)
@@ -279,7 +312,7 @@ async function launch($: $, r: Run): Promise<Run | undefined> {
   let id: string | undefined
   try {
     const { kind } = r.plan
-    const started = await $.agent.spawn({ subagentType: typeOf(kind), prompt: groupPrompt(r.root, group, kind), description: `${KINDS[kind].label} ${nth}/${r.plan.groups.length}` })
+    const started = await $.agent.spawn({ subagentType: typeOf(kind), prompt: groupPrompt(r.root, group, kind) + (r.isFresh ? '' : toldBefore(knownIn(group, r.repo, r.prior))), description: `${KINDS[kind].label} ${nth}/${r.plan.groups.length}` })
     id = started.agentId
   } catch {
     // counted as unread below
@@ -317,11 +350,17 @@ async function settle($: $, r: Run, group: string[], id: string | undefined, ans
 }
 
 /** Says how a run ended and gives main what it found. */
-export function handOver($: $, r: Run): void {
-  const outcome = { plan: r.plan, results: r.results, unread: r.unread }
+export async function handOver($: $, r: Run): Promise<void> {
+  const outcome: ScanOutcome = { plan: r.plan, results: r.results, unread: r.unread }
+  const found = ranked(outcome)
+  if (r.repo && found.length) {
+    const files = await noteAsked($, r.repo, r.plan.kind, found, r.prior)
+    if (files) outcome.ending = askVerdicts(r.plan.kind)
+    if (files && !r.isFresh) outcome.before = files.map((file, i) => (file ? priorOf(r.prior, file, found[i]!.line)?.why : undefined))
+  }
   $.ui.toast(`bhop: ${doneText(viewOf(r.plan, 'done', r))}`)
   // Resolves only once its turn starts, so it is not awaited here.
-  if (candidates(outcome) || hasMap(outcome)) void $.prompt.submit({ text: reportPrompt(outcome) }).catch(() => $.ui.toast(`bhop: ${KINDS[r.plan.kind].label} 결과를 메인 대화에 넘기지 못했습니다. 다시 실행해 주십시오.`))
+  if (candidates(outcome) || hasMap(outcome)) void $.prompt.submit({ text: reportPrompt(outcome) }).then(markAsked).catch(() => $.ui.toast(`bhop: ${KINDS[r.plan.kind].label} 결과를 메인 대화에 넘기지 못했습니다. 다시 실행해 주십시오.`))
 }
 
 /** Stops a run: its agents' next requests are refused, so they end at once. */
