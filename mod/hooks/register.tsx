@@ -186,7 +186,7 @@ async function refreshBalance($: $) {
     if (!Number.isFinite(left)) return
     await update($, balance, () => left)
     const r = await read($, route)
-    if (r.kind === 'exhausted' && left >= RESUME_AT) {
+    if (r.kind === 'exhausted' && left >= RESUME_AT && (await read($, isOn))) {
       // Blocked paths were free to use meanwhile, so ask as `turnOn` does.
       const why = mainStaysPersonal(await read($, mode)) ? undefined : await whyAsk($)
       if (why) {
