@@ -140,10 +140,16 @@ export function planScan(target: string, files: readonly ScanFile[], isBlocked: 
  */
 export function estimate(plan: ScanPlan): [number, number] {
   const read = (bytesPerToken: number) => (plan.bytes / bytesPerToken / 1000) * 0.125
-  const [least, most] = KINDS[plan.kind].notesFiles ? [plan.files * 0.01, plan.files * 0.05] : [0, 0]
+  const [least, most] = NOTES_FILES.has(plan.kind) ? [plan.files * 0.01, plan.files * 0.05] : [0, 0]
   const [low, high] = KINDS[plan.kind].spend
   return [Math.ceil(read(3.3) + plan.groups.length * low + least), Math.ceil(read(1.7) + plan.groups.length * high + most)]
 }
+
+/** The kinds whose agents also note each file's role and uses. */
+const NOTES_FILES: ReadonlySet<ScanKind> = new Set(['refactor', 'map'])
+
+/** What main reports at most, of the kinds that take the worthiest few. */
+const WORTHIEST = 5
 
 const AGENT = {
   tools: ['Read', 'Grep', 'Glob'],
@@ -170,7 +176,6 @@ type Ask = {
   example: Record<string, unknown>
   /** What `how`, `evidence` and `severity` hold. */
   severity: string
-  notesFiles?: boolean
   maxTurns?: number
 }
 
@@ -186,7 +191,7 @@ const agentOf = (a: Ask) => ({
 - 볼 것: ${a.look}
 - 적지 않을 것: ${a.skip}
 ${AS_DATA}
-- 파일을 다 읽으면 오래 따지지 말고 바로 답합니다. 마지막 답은 아래 모양의 json 코드 블록 하나뿐이고, 그 앞뒤에 요약이나 설명을 쓰지 않습니다.${a.command === 'map' ? ' findings는 늘 빈 배열입니다.' : ` how와 evidence는 각각 두 문장, 한 줄을 넘기지 않습니다. 후보는 중요한 것부터 최대 ${FINDINGS_MAX}개이고, 없으면 빈 배열입니다.`}${a.notesFiles ? `\n${NOTES}` : ''}
+- 파일을 다 읽으면 오래 따지지 말고 바로 답합니다. 마지막 답은 아래 모양의 json 코드 블록 하나뿐이고, 그 앞뒤에 요약이나 설명을 쓰지 않습니다.${a.command === 'map' ? ' findings는 늘 빈 배열입니다.' : ` how와 evidence는 각각 두 문장, 한 줄을 넘기지 않습니다. 후보는 중요한 것부터 최대 ${FINDINGS_MAX}개이고, 없으면 빈 배열입니다.`}${NOTES_FILES.has(a.command) ? `\n${NOTES}` : ''}
 \`\`\`json
 ${JSON.stringify(a.example)}
 \`\`\`${a.severity && `\n${a.severity}`}`,
@@ -222,7 +227,6 @@ export const REFACTORER = agentOf({
   skip: '코드 스타일, 이름 취향, 길다는 것만으로 하는 지적, 일반적인 권고, 보안 취약점, 이유가 주석에 적힌 의도된 선택. 죽은 코드는 쓰는 곳이 없음을 Grep으로 확인한 것만 적습니다.',
   example: { findings: [{ file: 'src/a.ts', line: 12, kind: '중복 로직', severity: 'high', how: '무엇을 바꾸면 어디를 같이 고쳐야 하거나 깨지는지', evidence: '문제가 되는 코드 한 줄과 관련된 다른 파일:줄' }], files: EXAMPLE_FILES },
   severity: 'severity는 고칠 가치이고 high, medium, low 중 하나입니다.',
-  notesFiles: true,
 })
 
 const BUG_HUNTER = agentOf({
@@ -272,7 +276,6 @@ const MAPPER = agentOf({
   skip: '평가, 고칠 점, 추측.',
   example: { findings: [], files: EXAMPLE_FILES },
   severity: '',
-  notesFiles: true,
 })
 
 type Kind = {
@@ -286,8 +289,8 @@ type Kind = {
   about?: string
   /** Credits an agent takes beside its first reading, low and high. */
   spend: readonly [number, number]
-  /** Whether its agents note each file's role and uses. */
-  notesFiles?: boolean
+  /** The most `how` lets main report, where it sets one: true candidates past it are not to be remembered as false. */
+  most?: number
   /** What main is told was found, and how it is to judge that. */
   intro: string
   how: string
@@ -313,10 +316,10 @@ export const KINDS: Record<ScanKind, Kind> = {
     ask: '구조 문제 후보를 찾아 주십시오.',
     spend: [1, 12],
     about: '고칠 곳을 찾기만 하고 코드는 바꾸지 않습니다.',
-    notesFiles: true,
     intro: '고칠 만한 구조의 후보를 찾았습니다. 후보는 가벼운 모델이 찾은 것이라 틀리거나 사소할 수 있습니다. 고칠 가치가 있는지 확인해 보고해 주십시오.',
+    most: WORTHIEST,
     how: `- 후보마다 그 코드와 관련된 곳을 직접 읽고 판단합니다. 무엇을 바꿀 때 어디가 깨지거나 같이 고쳐야 하는지 말할 수 없으면 뺍니다. 스타일이나 취향, 길다는 것만으로는 적지 않습니다.
-- 고칠 가치가 큰 순서로 최대 5개만 보고합니다. 각각 파일:줄, 지금 생기는 문제, 고치는 방향, 작업 크기(작음, 중간, 큼)를 적습니다. 뺀 후보는 몇 개인지와 이유를 한 줄로 적습니다. 고칠 것이 없으면 없다고 합니다.`,
+- 고칠 가치가 큰 순서로 최대 ${WORTHIEST}개만 보고합니다. 각각 파일:줄, 지금 생기는 문제, 고치는 방향, 작업 크기(작음, 중간, 큼)를 적습니다. 뺀 후보는 몇 개인지와 이유를 한 줄로 적습니다. 고칠 것이 없으면 없다고 합니다.`,
   },
   bugs: {
     label: '버그 분석',
@@ -337,8 +340,9 @@ export const KINDS: Record<ScanKind, Kind> = {
     spend: [1, 12],
     about: '테스트가 놓치는 곳을 찾기만 합니다. 테스트를 실행하거나 쓰지 않습니다.',
     intro: `테스트가 놓치는 고장의 후보를 찾았습니다. ${MAY_ERR} 정말 놓치는지 확인해 보고해 주십시오.`,
+    most: WORTHIEST,
     how: `- 후보마다 그 코드와 테스트를 직접 읽고, 그렇게 망가뜨려도 통과하는지 따집니다. 다른 테스트가 잡으면 뺍니다.
-- 놓쳤을 때 피해가 큰 순서로 최대 5개만 보고합니다. 각각 파일:줄, 놓치는 고장, 추가하거나 고칠 테스트 한 줄, 작업 크기(작음, 중간, 큼)를 적습니다. 뺀 후보는 몇 개인지와 이유를 한 줄로 적습니다. 테스트는 쓰지 않습니다.`,
+- 놓쳤을 때 피해가 큰 순서로 최대 ${WORTHIEST}개만 보고합니다. 각각 파일:줄, 놓치는 고장, 추가하거나 고칠 테스트 한 줄, 작업 크기(작음, 중간, 큼)를 적습니다. 뺀 후보는 몇 개인지와 이유를 한 줄로 적습니다. 테스트는 쓰지 않습니다.`,
   },
   docs: {
     label: '문서 점검',
@@ -358,7 +362,6 @@ export const KINDS: Record<ScanKind, Kind> = {
     ask: '역할과 의존을 적어 주십시오.',
     spend: [0.5, 4],
     about: '처음 보는 사람을 위한 안내를 채팅에 씁니다. 파일은 만들지 않습니다.',
-    notesFiles: true,
     intro: '파일마다의 역할과 의존을 모았습니다. 이 프로젝트를 처음 보는 사람을 위한 안내를 써 주십시오.',
     how: `- 안내에는 무엇을 하는 프로젝트인지 두 문장, 큰 덩어리와 그 관계, 대표 동작 하나가 거치는 파일의 순서, 처음 읽을 파일 5~8개와 그 순서·이유를 적습니다.
 - 역할은 가벼운 모델이 적어 틀릴 수 있습니다. 시작점과 안내에서 중심이 되는 파일은 직접 열어 확인합니다. 모든 파일을 나열하지 않습니다.`,
@@ -452,7 +455,7 @@ export const candidates = (o: ScanOutcome): number => o.results.reduce((n, r) =>
 
 /** Whether main needs the file map: `map` is one, and to `refactor` it says what lies between groups, which no agent saw. */
 export const hasMap = (o: ScanOutcome): boolean =>
-  (o.plan.kind === 'map' || (o.plan.kind === 'refactor' && o.plan.groups.length > 1)) && o.results.some(r => r.files?.length)
+  NOTES_FILES.has(o.plan.kind) && (o.plan.kind === 'map' || o.plan.groups.length > 1) && o.results.some(r => r.files?.length)
 
 /** The map as JSON, a file a line; past `MAP_MAX` first without roles, then cut. */
 function fileMap(notes: readonly FileNote[]): { json: string; left: number } {
@@ -496,39 +499,6 @@ export function reportPrompt(o: ScanOutcome): string {
   if (o.unread.length) parts.push(`분석하지 못한 파일 ${o.unread.length}개(보고에 적어 주십시오):${list(o.unread)}`)
   if (o.plan.large.length) parts.push(`너무 커서 뺀 파일 ${o.plan.large.length}개(보고에 적어 주십시오):${list(o.plan.large)}`)
   return parts.join('\n\n')
-}
-
-const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/^\/([a-z])\//i, '$1:/').toLowerCase()
-
-/** Whether `path`, as a tool call spells it, stays under `root`. */
-export function isInside(path: string, root: string): boolean {
-  const p = norm(path)
-  const base = norm(root).replace(/\/+$/, '')
-  if (p.split('/').includes('..') || p.startsWith('~')) return false
-  const isAbsolute = p.startsWith('/') || /^[a-z]:/.test(p)
-  return !isAbsolute || p === base || p.startsWith(`${base}/`)
-}
-
-/** `path` as one from the project folder, `.` for that itself; undefined outside it. */
-export function fromRoot(path: string, root: string): string | undefined {
-  if (!isInside(path, root)) return undefined
-  const slashed = path.replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/^\/([a-z])\//i, '$1:/')
-  const rel = /^(?:\/|[a-z]:)/i.test(slashed) ? slashed.slice(norm(root).replace(/\/+$/, '').length) : slashed
-  return rel.split('/').filter(p => p && p !== '.').join('/') || '.'
-}
-
-/** The files of `group` no Read opened, whatever the agent says it read. */
-export function unopened(group: readonly string[], opened: Iterable<string>, root: string): string[] {
-  const base = `${norm(root).replace(/\/+$/, '')}/`
-  const seen = new Set([...opened].map(p => norm(p).replace(/^\.\//, '')).map(p => (p.startsWith(base) ? p.slice(base.length) : p)))
-  return group.filter(p => !seen.has(norm(p)))
-}
-
-/** The path that takes a scanner's call out of `root`, if any. */
-export function outsideRoot(tool: string, input: Record<string, unknown>, root: string): string | undefined {
-  // Grep's `pattern` is a regular expression; Glob's is a path.
-  const keys = tool === 'Glob' ? ['path', 'pattern'] : ['file_path', 'path']
-  return keys.map(k => input[k]).find((v): v is string => typeof v === 'string' && v !== '' && !isInside(v, root))
 }
 
 /** Why a scan stopped, by the status Ajou refused it with. A 404 is about the model, not the key. */

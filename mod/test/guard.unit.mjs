@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { blockedBy, blockedInHistory, blockedTool, movedRules, parseRules, grepGlob, resolvePath } from '../hooks/guard.ts'
+import { blockedBy, blockedInHistory, blockedTool, fromRoot, grepGlob, isInside, movedRules, outsideRoot, parseRules, resolvePath, unopened } from '../hooks/guard.ts'
 
 const HOME = 'C:\\Users\\me'
 const rules = parseRules('# my notes\n~/notes/private\nD:/work/secret\n\nsecrets.*\n', HOME)
@@ -86,6 +86,37 @@ test('Grep may not name a blocked file, and a folder search leaves them out', ()
   assert.ok(grepGlob({ path: '/home/u' }, rules).includes('!**/.[sS][sS][hH]'))
   assert.ok(grepGlob({ path: '../home/u' }, rules).includes('!**/.[sS][sS][hH]'))
   assert.match(grepGlob({ glob: '.en*' }, rules), /^\.en\* !/) // exclusions go last
+})
+
+test('a scanner stays inside the project', () => {
+  const root = 'C:\\Users\\u\\proj'
+  for (const p of ['src/a.ts', 'C:/Users/u/proj/a.ts', '/c/Users/u/proj/a.ts', 'c:\\users\\u\\proj']) assert.ok(isInside(p, root), p)
+  for (const p of ['../a.ts', 'src/../../a.ts', 'C:/Users/u/proj2/a.ts', '/etc/passwd', '~/x', 'D:/x']) assert.ok(!isInside(p, root), p)
+  assert.equal(outsideRoot('Read', { file_path: '/etc/passwd' }, '/proj'), '/etc/passwd')
+  assert.equal(outsideRoot('Glob', { pattern: '../**' }, '/proj'), '../**')
+  assert.equal(outsideRoot('Grep', { pattern: '/etc/..', path: 'src' }, '/proj'), undefined)
+})
+
+test('a file counts as read only when it was opened', () => {
+  const opened = ['C:\\Users\\u\\proj\\src\\A.ts', 'src/b.ts', './c.ts']
+  assert.deepEqual(unopened(['src/A.ts', 'src/b.ts', 'c.ts', 'd.ts'], opened, 'C:\\Users\\u\\proj'), ['d.ts'])
+})
+
+test('a target is read as a path from the project', () => {
+  const root = 'C:\\Users\\me\\My-App'
+  for (const [asked, to] of [['.', '.'], ['./src/', 'src'], ['src\\Ui', 'src/Ui'], ['C:/Users/me/My-App/src/A.ts', 'src/A.ts'], ['c:\\users\\me\\my-app', '.'], ['/c/Users/me/My-App/src', 'src']]) assert.equal(fromRoot(asked, root), to, asked)
+  for (const asked of ['..', '../x', 'src/../../x', '~/x', 'C:/Users/me/My-App2', 'D:/x']) assert.equal(fromRoot(asked, root), undefined, asked)
+  assert.equal(fromRoot('/proj/a', '/proj'), 'a')
+})
+
+test('a long Windows path is the one it stands for, and another device is outside', () => {
+  const root = 'C:\\Users\\u\\proj'
+  assert.ok(isInside('\\\\?\\C:\\Users\\u\\proj\\a.ts', root))
+  assert.equal(fromRoot('\\\\?\\C:\\Users\\u\\proj\\A.ts', root), 'A.ts')
+  for (const p of ['\\\\?\\C:\\Users\\u\\x', '\\\\?\\UNC\\host\\share\\a.ts', '\\\\?\\Volume{1}\\a.ts', '\\\\.\\pipe\\x', '\\\\host\\share\\a.ts']) assert.ok(!isInside(p, root), p)
+  assert.ok(isInside('\\\\?\\UNC\\host\\share\\a.ts', '\\\\host\\share'))
+  const share = parseRules('//host/share/private', 'C:/Users/u', root)
+  assert.equal(blockedBy('\\\\?\\UNC\\host\\share\\private\\x', share), '//host/share/private')
 })
 
 test('a path is judged by where it leads, however it is spelled', () => {

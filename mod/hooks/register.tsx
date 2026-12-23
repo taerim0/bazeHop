@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
 import { bazeRules, connectorLabel, connectorsUsed, gatewayBody, isConnector, scrub } from './gateway'
-import { blockedBy, blockedInHistory, type Block, grepGlob } from './guard'
+import { blockedBy, blockedInHistory, type Block, grepGlob, isInside } from './guard'
 import {
   addConnector,
   bhopDir,
@@ -20,7 +20,7 @@ import {
 } from './io'
 import { costText, findModel, firstCost, type FirstCost, modelName, parseModelId, parseModels, priceText, takesPick, type Model } from './models'
 import { agentOf, DEFAULT_MODE, goesToAjou, guideChange, mainStaysPersonal, MODES, parseMode, READER, READER_TYPE, startsClean, type Mode } from './mode'
-import { isInside, isKind, KINDS, oneLine, parseArgs, SCAN_TYPES, type ScanKind } from './scan'
+import { isKind, KINDS, oneLine, parseArgs, SCAN_TYPES, type ScanKind } from './scan'
 import {
   addScanner,
   doneText,
@@ -71,19 +71,20 @@ const models = atom({ plugin: 'bazehop', key: 'models' } as const, [] as Model[]
 /** With `confirm`: what the first request takes, where that is much. */
 const confirmCost = atom({ plugin: 'bazehop', key: 'confirmCost' } as const, null as FirstCost | null)
 
-type RulePaths = { common?: string; project?: string }
+type BazeMd = { text?: string; isRefused: boolean }
 
-/** Where the common and the project baze.md live. */
-async function rulePaths($: $): Promise<RulePaths> {
-  const dir = await bhopDir($)
-  return { common: dir && `${dir}/baze.md`, project: `${await $.session.root()}/baze.md` }
+/** The common and the project baze.md, for the pane and for a request alike. */
+async function readBoth($: $): Promise<{ path?: string; common: BazeMd; project: BazeMd }> {
+  const [dir, root, block] = await Promise.all([bhopDir($), $.session.root(), loadBlock($)])
+  const path = dir && `${dir}/baze.md`
+  const [common, project] = await Promise.all([readRules($, path, block), readRules($, `${root}/baze.md`, block, root)])
+  return { path, common, project }
 }
 
 /** Which baze.md files are in use, kept for the pane and /bhop status. */
 async function refreshRules($: $): Promise<RulesInfo> {
-  const p = await rulePaths($)
-  const [common, project] = await Promise.all([readRules($, p.common), readRules($, p.project, await $.session.root())])
-  const info: RulesInfo = { common: p.common ?? null, hasCommon: Boolean(common.text?.trim()), hasProject: Boolean(project.text?.trim()) }
+  const { path, common, project } = await readBoth($)
+  const info: RulesInfo = { common: path ?? null, hasCommon: Boolean(common.text?.trim()), hasProject: Boolean(project.text?.trim()) }
   if (common.isRefused || project.isRefused) $.ui.toast('bhop: baze.md가 차단 경로나 프로젝트 밖으로 이어지는 링크라 보내지 않습니다.')
   await update($, rules, () => info)
   return info
@@ -93,11 +94,11 @@ async function refreshRules($: $): Promise<RulesInfo> {
  * A baze.md's text. It goes out with every request, so a link to a blocked path
  * is not read, nor is a project's that leads out of the project.
  */
-async function readRules($: $, path: string | undefined, root?: string): Promise<{ text?: string; isRefused: boolean }> {
+async function readRules($: $, path: string | undefined, block: Block, root?: string): Promise<BazeMd> {
   const real = path && (await realPath($, path))
   if (real === undefined || real === '') return { isRefused: false }
   const base = root === undefined ? undefined : ((await realPath($, root)) ?? root)
-  if (real === null || blockedBy(real, await loadBlock($)) || (base !== undefined && !isInside(real, base))) return { isRefused: true }
+  if (real === null || blockedBy(real, block) || (base !== undefined && !isInside(real, base))) return { isRefused: true }
   return { text: await readText($, path), isRefused: false }
 }
 
@@ -113,8 +114,7 @@ async function blockedSoFar($: $): Promise<string[]> {
 
 /** The baze.md text for this request, read fresh so edits apply at once. */
 async function loadRules($: $): Promise<string | undefined> {
-  const p = await rulePaths($)
-  const [common, project] = await Promise.all([readRules($, p.common), readRules($, p.project, await $.session.root())])
+  const { common, project } = await readBoth($)
   return bazeRules(common.text, project.text)
 }
 

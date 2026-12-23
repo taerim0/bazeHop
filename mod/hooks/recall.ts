@@ -1,6 +1,7 @@
+import { fromRoot } from './guard'
 import type { $ } from './io'
 import { type Dismissed, mergeKept, parseKept, parseVerdicts, priorOf, recent, restsOn, stillHolds } from './memory'
-import { type Finding, fromRoot, type ScanKind } from './scan'
+import type { Finding, ScanKind } from './scan'
 
 // Keeps the candidates main judged false in the plugin's own store, a key for
 // each repository (DESIGN.md §5.4). memory.ts holds what needs no engine.
