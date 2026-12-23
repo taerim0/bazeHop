@@ -516,3 +516,10 @@ export function outsideRoot(tool: string, input: Record<string, unknown>, root: 
   const keys = tool === 'Glob' ? ['path', 'pattern'] : ['file_path', 'path']
   return keys.map(k => input[k]).find((v): v is string => typeof v === 'string' && v !== '' && !isInside(v, root))
 }
+
+/** Why a scan stopped, by the status Ajou refused it with. A 404 is about the model, not the key. */
+export function refusalText(status: number): string {
+  if (status === 402) return 'Ajou 크레딧이 소진됨'
+  if (status === 404) return 'Ajou에서 분석용 모델을 찾지 못함(404)'
+  return `Ajou 키 오류 ${status}`
+}

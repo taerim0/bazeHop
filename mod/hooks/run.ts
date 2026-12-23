@@ -22,6 +22,7 @@ import {
   parseAnswer,
   parseListing,
   planScan,
+  refusalText,
   reportPrompt,
   type ScanArgs,
   type ScanKind,
@@ -401,7 +402,7 @@ export async function readyRequest($: $, body: Parameters<typeof gatewayBody>[0]
 /** Stops the run where Ajou refused a scanner's request; why, if it did. */
 export async function stopRefused($: $, status: number): Promise<string | undefined> {
   if (!FALLBACK.has(status)) return undefined
-  const why = status === 402 ? 'Ajou 크레딧이 소진됨' : `Ajou 키 오류 ${status}`
+  const why = refusalText(status)
   await stopScan($, why)
   return why
 }
