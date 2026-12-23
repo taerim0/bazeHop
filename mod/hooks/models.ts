@@ -1,8 +1,9 @@
 // The models a subagent can be given (DESIGN.md §5). Pure, so plain Node can
 // test it (mod/test/models.unit.mjs).
 
-/** A model Ajou serves to Claude Code; prices are credits per 1,000 tokens. */
-export type Model = { id: string; name: string; input: number | null; output: number | null; cacheWrite: number | null; cacheWrite1h: number | null }
+// Declared there because the state's types may import nothing.
+import type { FirstCost, Model } from '../types/index'
+export type { FirstCost, Model }
 
 const ID = /^claude-[a-z0-9.-]{1,80}$/i
 
@@ -40,9 +41,6 @@ export function findModel(typed: string, models: readonly Model[]): Model | unde
   const key = (s: string) => s.toLowerCase().replace(/^claude-/, '').replace(/-\d{8}$/, '').replace(/[\s.]+/g, '-')
   return models.find(m => m.id.toLowerCase() === typed.toLowerCase()) ?? models.find(m => key(m.id) === key(typed))
 }
-
-/** What sending a conversation to Ajou for the first time takes; no credits where the model's price is not known. */
-export type FirstCost = { tokens: number; low: number | null; high: number | null }
 
 /** Credits from which a first request is asked about: 5% of a month's. */
 export const COST_ASK = 400
