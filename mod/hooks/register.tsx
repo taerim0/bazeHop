@@ -12,23 +12,26 @@ import {
   fromRoot,
   groupPrompt,
   isInside,
+  isKind,
+  isRef,
   oneLine,
   type GroupResult,
   hasMap,
   KINDS,
   GROUPS_MAX,
   outsideRoot,
+  onlyChanged,
   parseAnswer,
+  parseArgs,
   parseListing,
   planScan,
   reportPrompt,
-  REFACTORER,
-  REFACTORER_TYPE,
-  SCANNER,
-  SCANNER_TYPE,
+  SCAN_TYPES,
+  type ScanArgs,
   type ScanKind,
   type ScanPlan,
   type Tracked,
+  typeOf,
   unopened,
   handedBack,
   warningPrompt,
@@ -71,7 +74,7 @@ const models = atom({ plugin: 'bazehop', key: 'models' } as const, [] as Model[]
 /** With `confirm`: what the first request takes, where that is much. */
 const confirmCost = atom({ plugin: 'bazehop', key: 'confirmCost' } as const, null as FirstCost | null)
 
-/** `/bhop scan` or `/bhop refactor` as the pane shows it; the run itself is in memory. */
+/** `/bhop scan` or its kin as the pane shows it; the run itself is in memory. */
 const scan = atom({ plugin: 'bazehop', key: 'scan' } as const, null as ScanView | null)
 
 type Cred = { key: string; host: string }
@@ -579,6 +582,7 @@ const viewOf = (plan: ScanPlan, phase: ScanView['phase'], r?: Run): ScanView => 
     kind: plan.kind,
     phase,
     target: plan.target,
+    since: plan.since ?? null,
     files: plan.files,
     groups: plan.groups.length,
     blocked: plan.blocked,
@@ -600,8 +604,10 @@ const kindOf = (s: ScanView) => KINDS[s.kind ?? 'scan']
 /** How a scan ended. One that read little must not sound like a clean bill. */
 function doneText(s: ScanView): string {
   const { candidate } = kindOf(s)
+  if (s.kind === 'map' && (s.found || s.hasMap)) return '읽은 내용을 모아 메인 대화가 안내를 씁니다.'
   if (s.found) return `${candidate} ${s.found}개를 메인 대화가 확인합니다.`
   if (s.unread >= s.files) return '분석하지 못했습니다. 읽은 파일이 없습니다.'
+  if (s.kind === 'map') return '안내를 쓸 내용을 얻지 못했습니다.'
   if (s.hasMap) return '파일 안에서는 후보를 찾지 못했습니다. 파일 사이의 구조를 메인 대화가 확인합니다.'
   return `${s.unread ? '읽은 파일에서는 ' : ''}${candidate}를 찾지 못했습니다.`
 }
@@ -617,6 +623,24 @@ async function listTracked($: $, at: string, spec: string, isLiteral: boolean): 
   const tracked = parseListing(listed.stdout)
   const sized = await $.process.run(['git', 'cat-file', '--batch-check=%(objectsize)'], { cwd, stdin: tracked.map(f => `${f.id}\n`).join('') })
   return { exitCode: sized.exitCode, tracked: tracked.map(f => ({ ...f, path: at ? `${at}/${f.path}` : f.path })), sizes: sized.stdout, isCut: listed.isStdoutTruncated }
+}
+
+/**
+ * What the files under `at` changed since, and `git diff`'s list of them: since
+ * `asked`, or where this branch left the main one. Work not yet committed counts.
+ */
+async function listChanged($: $, at: string, asked: string): Promise<{ since: string; out: string } | { problem: string }> {
+  const root = await $.session.root()
+  const git = (...args: string[]) => $.process.run(['git', ...args], { cwd: at ? `${root}/${at}` : root })
+  if (asked && !isRef(asked)) return { problem: 'bhop: --changed= 뒤에는 브랜치, 태그, 커밋 하나만 적어 주십시오.' }
+  for (const ref of asked ? [asked] : ['origin/HEAD', 'origin/main', 'origin/master', 'main', 'master']) {
+    const base = await git('merge-base', 'HEAD', ref)
+    if (base.exitCode !== 0) continue
+    const diff = await git('diff', '--name-only', '-z', '--relative', '--no-ext-diff', base.stdout.trim(), '--')
+    if (diff.exitCode === 0 && !diff.isStdoutTruncated) return { since: ref, out: diff.stdout }
+    return { problem: 'bhop: 바뀐 파일의 목록을 얻지 못했습니다.' }
+  }
+  return { problem: asked ? `bhop: ${asked}을(를) 찾지 못했습니다.` : 'bhop: 비교할 기준 브랜치를 찾지 못했습니다. --changed=main처럼 지정해 주십시오.' }
 }
 
 /** Git repositories a few folders below `from`, not those inside another. */
@@ -662,7 +686,7 @@ async function placeOf($: $, target: string): Promise<{ at: string; spec: string
  * the project is no repository but holds one, that one is meant; `isGuessed`
  * then, as the person did not name it.
  */
-async function planTarget($: $, asked: string, kind: ScanKind): Promise<{ problem?: string; isGuessed?: boolean }> {
+async function planTarget($: $, { target: asked, since }: ScanArgs, kind: ScanKind): Promise<{ problem?: string; isGuessed?: boolean }> {
   if (run) return { problem: `bhop: 이미 ${KINDS[run.plan.kind].label}을 하고 있습니다.` }
   if (!(await loadCred($))) return { problem: `bhop: Ajou 키가 없습니다. 먼저 ${LOGIN}을 실행해 주십시오.` }
   const root = await $.session.root()
@@ -670,8 +694,10 @@ async function planTarget($: $, asked: string, kind: ScanKind): Promise<{ proble
   if (target === undefined) return { problem: 'bhop: 이 세션의 폴더 안만 분석할 수 있습니다. 다른 폴더는 그 폴더에서 새 세션을 열어 주십시오.' }
   let isGuessed = false
   let listed: Listed
+  let at = ''
   try {
     const place = await placeOf($, target)
+    at = place?.at ?? ''
     // Not on the disk: perhaps a pattern, which git reads.
     listed = place ? await listTracked($, place.at, place.spec, true) : await listTracked($, '', target, false)
     if (listed.exitCode !== 0) {
@@ -689,6 +715,7 @@ async function planTarget($: $, asked: string, kind: ScanKind): Promise<{ proble
       }
       target = inside
       isGuessed = true
+      at = there.at
       listed = await listTracked($, there.at, there.spec, true)
     }
   } catch {
@@ -696,8 +723,18 @@ async function planTarget($: $, asked: string, kind: ScanKind): Promise<{ proble
   }
   if (listed.exitCode !== 0) return { problem: 'bhop: git이 파일 목록을 주지 않았습니다. 그 폴더에서 git status가 되는지 확인해 주십시오.' }
   if (listed.isCut) return { problem: `bhop: 파일이 너무 많습니다. /bhop ${kind} src처럼 폴더를 지정해 주십시오.` }
+  let files = withSizes(listed.tracked, listed.sizes)
+  let from: string | undefined
+  if (since !== undefined) {
+    const changed = await listChanged($, at, since).catch(() => ({ problem: 'bhop: git을 실행하지 못했습니다.' }))
+    if ('problem' in changed) return changed
+    from = changed.since
+    files = onlyChanged(files, changed.out, at)
+    if (!files.length) return { problem: `bhop: ${from} 이후 바뀐 파일이 없습니다. 새로 만든 파일은 git add를 해야 보입니다.` }
+  }
   const block = await loadBlock($)
-  const plan = planScan(target, withSizes(listed.tracked, listed.sizes), p => blockedBy(`${root}/${p}`, block) !== undefined, kind)
+  const plan = planScan(target, files, p => blockedBy(`${root}/${p}`, block) !== undefined, kind)
+  plan.since = from
   if (!plan.files) return { problem: 'bhop: 분석할 소스 파일이 없습니다. git이 추적하는 파일만 봅니다.' }
   if (plan.groups.length > GROUPS_MAX) {
     return { problem: `bhop: 범위가 너무 넓습니다(파일 ${plan.files}개, 예상 ${estimate(plan).join('~')}크레딧). /bhop ${kind} src처럼 폴더를 지정해 주십시오.` }
@@ -731,7 +768,7 @@ async function launch($: $, r: Run): Promise<void> {
   let id: string | undefined
   try {
     const { kind } = r.plan
-    const started = await $.agent.spawn({ subagentType: KINDS[kind].agent, prompt: groupPrompt(r.root, group, kind), description: `${KINDS[kind].label} ${nth}/${r.plan.groups.length}` })
+    const started = await $.agent.spawn({ subagentType: typeOf(kind), prompt: groupPrompt(r.root, group, kind), description: `${KINDS[kind].label} ${nth}/${r.plan.groups.length}` })
     id = started.agentId
   } catch {
     // counted as unread below
@@ -795,13 +832,12 @@ const refused = (why: string) => ({
   },
 })
 
-/** `/bhop scan [경로] [--yes]`, and `refactor` alike; the message to show. */
+/** `/bhop scan [경로] [--changed] [--yes]`, and its kin alike; the message to show. */
 async function scanCommand($: $, kind: ScanKind, args: string): Promise<string> {
-  const isSure = /(^|\s)--yes(\s|$)/.test(args)
-  const target = args.replace(/(^|\s)--yes(?=\s|$)/, ' ').trim().replace(/^(["'])(.*)\1$/, '$2') || '.'
-  const { problem, isGuessed } = await planTarget($, target, kind)
+  const asked = parseArgs(args)
+  const { problem, isGuessed } = await planTarget($, asked, kind)
   if (problem) return problem
-  if (isSure && !isGuessed) {
+  if (asked.isSure && !isGuessed) {
     await startScan($)
     return `bhop: ${KINDS[kind].label}을 시작했습니다. 이 코드는 Ajou로 전송됩니다.`
   }
@@ -814,13 +850,12 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'bhop',
-      description: 'bazehop: Ajou 크레딧을 먼저 사용합니다 (on | off | mode | model | scan | refactor | status | panel)',
-      argumentHint: 'on | off | mode ajou-first|subagents|subagents-auto | model [이름] | scan [경로] | refactor [경로] | status | panel',
+      description: 'bazehop: Ajou 크레딧을 먼저 사용합니다 (on | off | mode | model | scan | refactor | bugs | tests | docs | map | status | panel)',
+      argumentHint: 'on | off | mode ajou-first|subagents|subagents-auto | model [이름] | scan|refactor|bugs|tests|docs|map [경로] [--changed] | status | panel',
     })
     try {
       await $.agent.register(READER)
-      await $.agent.register(SCANNER)
-      await $.agent.register(REFACTORER)
+      for (const { agent } of Object.values(KINDS)) await $.agent.register(agent)
     } catch {
       // the guide still stands; Claude picks another agent
     }
@@ -845,8 +880,8 @@ export const register: Register = on => {
 
   on('command.run', { command: 'bhop' }, async ($, e) => {
     const arg = e.args.trim().toLowerCase()
-    const kind = /^(?:scan|refactor)(?=\s|$)/.exec(arg)?.[0] as ScanKind | undefined
-    if (kind) return { text: await scanCommand($, kind, e.args.trim().slice(kind.length)) }
+    const kind = arg.split(/\s/)[0]
+    if (isKind(kind)) return { text: await scanCommand($, kind, e.args.trim().slice(kind.length)) }
     if (arg === 'on' || arg === 'on force') {
       const text = await turnOn($, arg === 'on force')
       if (await read($, confirm)) await openPane($)
@@ -873,7 +908,7 @@ export const register: Register = on => {
       const where = whereText(await read($, isOn), await read($, route), await read($, mode))
       return { text: `bhop ${where}${b === null ? '' : ` · Ajou 잔액 ${fmt(b)}`}\n서브에이전트 모델: ${picked === null ? '그대로' : modelName(picked)}\nbaze.md: ${rulesText(info)} (${info.common ?? '?'})` }
     }
-    return { text: '사용법: /bhop on | off | mode | model | scan | refactor | status | panel' }
+    return { text: '사용법: /bhop on | off | mode | model | scan | refactor | bugs | tests | docs | map | status | panel' }
   })
 
   // One item in the footer under the prompt, beside the engine's own labels;
@@ -1064,18 +1099,18 @@ export const register: Register = on => {
         {s && (
           <Box key="scan" flexDirection="column" marginBottom={1} paddingX={1} borderStyle="round" borderColor="promptBorder">
             <Text weight="semibold">
-              {kindOf(s).label} · {s.target === '.' ? '프로젝트 전체' : s.target}
+              {kindOf(s).label} · {s.target === '.' ? '프로젝트 전체' : s.target}{s.since ? ` · ${s.since} 이후 바뀐 파일` : ''}
             </Text>
             {s.phase === 'ask' && (
               <Box flexDirection="column">
                 <Text>파일 {s.files}개를 에이전트 {s.groups}개가 읽습니다.</Text>
-                {s.kind === 'refactor' && <Text>고칠 곳을 찾기만 하고 코드는 바꾸지 않습니다.</Text>}
+                {kindOf(s).about && <Text>{kindOf(s).about}</Text>}
                 <Text>예상 {s.low}~{s.high}크레딧{b === null ? '' : ` (남은 ${fmt(b)})`}</Text>
                 {s.blocked + s.large > 0 && <Text size="caption" dimColor>제외: 차단 경로 {s.blocked}개, 너무 큰 파일 {s.large}개</Text>}
                 <Text color="warning">시작하면 이 코드가 Ajou 게이트웨이로 전송됩니다.</Text>
               </Box>
             )}
-            {s.phase === 'run' && <Text>{s.stopped === null ? `읽는 중 ${s.done}/${s.groups} · 후보 ${s.found}개` : `멈추는 중 · ${s.stopped}`}</Text>}
+            {s.phase === 'run' && <Text>{s.stopped === null ? `읽는 중 ${s.done}/${s.groups}${s.kind === 'map' ? '' : ` · 후보 ${s.found}개`}` : `멈추는 중 · ${s.stopped}`}</Text>}
             {s.phase === 'done' && (
               <Box flexDirection="column">
                 <Text>{doneText(s)}</Text>
@@ -1182,7 +1217,7 @@ export const register: Register = on => {
   // Where main stays personal, note each agent that starts with a context of its own; only
   // these go to Ajou (mode.ts).
   on('agent.spawn', async ($, e, next) => {
-    if (e.subagentType === SCANNER_TYPE || e.subagentType === REFACTORER_TYPE) {
+    if (SCAN_TYPES.includes(e.subagentType ?? '')) {
       const started = await next(e)
       if (started.agentId) scanners.add(started.agentId)
       return started
@@ -1197,8 +1232,7 @@ export const register: Register = on => {
   })
 
   // Only the commands start these.
-  on('agent.offer', { agent: SCANNER_TYPE }, () => ({ isOffered: false }))
-  on('agent.offer', { agent: REFACTORER_TYPE }, () => ({ isOffered: false }))
+  for (const agent of SCAN_TYPES) on('agent.offer', { agent }, () => ({ isOffered: false }))
 
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)

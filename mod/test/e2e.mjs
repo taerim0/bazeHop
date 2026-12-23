@@ -22,7 +22,8 @@ const GLOBAL_SECRET = 'GLOBAL_CLAUDE_MD_SECRET_2b8'
 const MAIN_SECRET = 'MAIN_CONVERSATION_SECRET_5d4'
 const SCANNER_MARK = '보안 코드 리뷰어'
 const REFACTOR_MARK = '코드 구조 리뷰어'
-const isScan = body => body.includes(SCANNER_MARK) || body.includes(REFACTOR_MARK)
+/** What every agent of `/bhop scan` and its kin is told. */
+const isScan = body => body.includes('자기 프로젝트를 점검하려고 부른')
 const AGENT_TASK = 'SUBAGENT_TASK_a61'
 
 /** An answer of `text`, or with `inputs` one that calls `tool` with each. */
@@ -112,6 +113,13 @@ function run(prompts, env, files = {}, isDone = () => true, flags = [], last = u
     for (const at of files['has-repos']?.split(' ').filter(Boolean) ?? ['.']) {
       execFileSync('git', ['init', '-q'], { cwd: join(cwd, at) })
       execFileSync('git', ['add', '-f', '.'], { cwd: join(cwd, at), stdio: 'ignore' })
+      if (files['has-commit']) {
+        // `has-commit`: all is committed on main, then that one file changes.
+        const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: join(cwd, at), stdio: 'ignore' })
+        git('checkout', '-q', '-b', 'main')
+        git('commit', '-q', '-m', 'x')
+        writeFileSync(join(cwd, at, files['has-commit']), 'const CHANGED_93 = 2\n')
+      }
     }
   }
   const line = p => JSON.stringify({ type: 'user', message: { role: 'user', content: p } }) + '\n'
@@ -515,6 +523,27 @@ job(async () => {
     check('refactor: they may not read a blocked path', r.gw.some(q => q.body.includes('밖(.env)')) && !r.gw.some(q => q.body.includes('SCAN_ENV_SECRET')))
     check('refactor: main gets the file map to judge', r.personal.some(q => q.body.includes('ROLE_82') && q.body.includes('고칠 가치가 있는지 확인해')))
     if (r.gw[0]) noLeak('refactor', r.gw[0])
+  })
+  for (const [kind, mark] of [['bugs', '논리 오류를 찾는'], ['tests', '테스트 리뷰어'], ['docs', '문서 검수자'], ['map', '코드 안내자']]) {
+    job(async () => {
+      const scanSays = `\`\`\`json\n${JSON.stringify({ findings: kind === 'map' ? [] : [finding], files: [{ file: 'src/a.js', role: 'ROLE_82', uses: [] }] })}\n\`\`\``
+      const told = kind === 'map' ? 'ROLE_82' : 'SCAN_FINDING_71'
+      const r = await scenario(kind, { scanReads: ['.env'], scanSays }, [`/bhop ${kind} --yes`], {}, { ...files, 'README.md': '# x\n' }, personal => personal.some(q => q.body.includes(told)))
+      check(`${kind}: its agent goes to Ajou while off, and nowhere else`, r.gw.length > 0 && r.gw.every(q => isAgent(q) && q.body.includes(mark)) && !r.personal.some(isAgent), `${r.gw.length} requests`)
+      check(`${kind}: it may not read a blocked path`, r.gw.some(q => q.body.includes('밖(.env)')) && !r.gw.some(q => q.body.includes('SCAN_ENV_SECRET')))
+      check(`${kind}: it is given ${kind === 'docs' ? 'the documents' : 'the source'}`, r.gw[0]?.body.includes('- README.md') === (kind === 'docs') && r.gw[0]?.body.includes('- src/a.js') === (kind !== 'docs'))
+      check(`${kind}: main gets what it found`, r.personal.some(q => q.body.includes(told)))
+      if (r.gw[0]) noLeak(kind, r.gw[0])
+    })
+  }
+  job(async () => {
+    const r = await scenario('changed', { scanSays: says([finding]) }, ['/bhop bugs --yes --changed'], {}, { ...files, 'has-commit': 'src/a.js' }, personal => personal.some(q => q.body.includes('SCAN_FINDING_71')))
+    check('--changed: only the changed file is given', r.gw[0]?.body.includes('- src/a.js') && !r.gw[0].body.includes('- src/b.py'), JSON.stringify(r.results))
+    check('--changed: main is told what since', r.personal.some(q => q.body.includes('main 이후 바뀐 파일 1개')))
+  })
+  job(async () => {
+    const r = await scenario('changed in a folder', { scanSays: says([]) }, ['/bhop bugs in/src --yes --changed=main', '/bhop bugs in/src --changed=nope', 'one'], {}, { 'in/src/a.js': 'x', 'in/src/b.js': 'y', 'in/c.js': 'z', 'has-repos': 'in', 'has-commit': 'src/a.js' })
+    check('--changed: from a folder of a repository inside', r.gw[0]?.body.includes('- in/src/a.js') && !r.gw[0].body.includes('b.js'), JSON.stringify(r.results))
   })
 }
 

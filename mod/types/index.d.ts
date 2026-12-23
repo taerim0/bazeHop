@@ -11,12 +11,14 @@ export type Switch = { at: number; text: string }
 /** Which baze.md files the next Ajou request will carry. */
 export type RulesInfo = { common: string | null; hasCommon: boolean; hasProject: boolean }
 
-/** What the pane shows of `/bhop scan` or `/bhop refactor`. */
+/** What the pane shows of `/bhop scan` or its kin. */
 export type ScanView = {
   /** `ScanKind` of hooks/scan.ts. */
-  kind: 'scan' | 'refactor'
+  kind: 'scan' | 'refactor' | 'bugs' | 'tests' | 'docs' | 'map'
   phase: 'ask' | 'run' | 'done'
   target: string
+  /** With `--changed`: what the files changed since. */
+  since: string | null
   files: number
   groups: number
   blocked: number
