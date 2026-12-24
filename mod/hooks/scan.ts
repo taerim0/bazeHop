@@ -16,8 +16,9 @@ export type ScanPlan = {
   groups: string[][]
   files: number
   bytes: number
-  /** Source files left out, by why. */
+  /** Blocked files of any kind, such as `.env`. */
   blocked: number
+  /** Source files left out for their size. */
   large: string[]
   /** With `--changed`: what the files changed since. */
   since?: string

@@ -13,17 +13,18 @@ const PANE = {
 const SURFACES = ['terminal', 'desktop'] as const
 
 /** Stands for the engine: a key in the env, an empty disk, a gateway with credit. */
-function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unknown; listing?: string; sizes?: string; isSpawnRefused?: boolean; repo?: boolean; models?: string; tokens?: number } = {}) {
-  const env: Record<string, string | undefined> = { BAZE_API_KEY: opts.key, BAZE_API_BASE: 'http://gw.test', HOME: '/home/u' }
+function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unknown; listing?: string; sizes?: string; isSpawnRefused?: boolean; repo?: boolean; models?: string; tokens?: number; dirs?: string; blocked?: string; realPath?: string } = {}) {
+  const env: Record<string, string | undefined> = { BAZE_API_KEY: opts.key, BAZE_API_BASE: 'http://gw.test', HOME: '/home/u', BHOP_DIR: opts.dirs, BAZE_CONFIG_DIR: opts.dirs }
   const seen = { opened: 0, saved: opts.saved, isOnline: true, remaining: 7000, spawned: [] as any[] }
   on('env.get', (_: unknown, e: { name: string }) => ({ value: env[e.name] }))
-  on('fs.read', () => ({ value: '' }))
+  on('fs.read', (_: unknown, e: any) => ({ value: opts.blocked && /home\W+u\W+bhop\W+blocked/.test(JSON.stringify(e)) ? opts.blocked : '' }))
   on('session.root', () => ({ value: '/proj' }))
   on('http.fetch', (_: unknown, e: any) => (JSON.stringify(e).includes('/models/') ? { value: { ok: opts.models !== undefined, status: 200, headers: {}, text: opts.models ?? '' } } : { value: { ok: seen.isOnline, status: seen.isOnline ? 200 : 500, headers: {}, text: JSON.stringify({ total: { remaining: seen.remaining } }) } }))
   on('session.model', () => ({ value: 'claude-opus-5-6' }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: opts.tokens, window: 1_000_000 }, rateLimits: [] } }))
   const git = (call: string) => (call.includes('rev-parse') ? (opts.repo ? '/proj/.git\n/proj\n\n' : '') : call.includes('hash-object') ? 'sum1\n' : call.includes('cat-file') ? opts.sizes : opts.listing)
   if (opts.repo) on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: 0, isLink: false } }))
+  if (opts.realPath) on('fs.stat', () => ({ value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, realPath: opts.realPath } }))
   on('process.run', (_: unknown, e: any) => ({ value: { exitCode: 0, stdout: git(JSON.stringify(e)) ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
   on('agent.spawn', (_: unknown, e: any) => {
     seen.spawned.push(e)
@@ -146,6 +147,22 @@ test('while on, a tool call on a blocked path is refused; others pass', async ($
   expect(String(denied.deny ?? denied.text)).toContain('차단 경로(.env)')
   const ran: any = await $.tool.call({ tool: 'Read', file_path: '/proj/README.md' })
   expect(ran.deny).toBeUndefined()
+})
+
+test('an empty BHOP_DIR leaves the blocked list where it was', async ($, on) => {
+  engine(on, { key: 'K', dirs: '', blocked: '/vault\n' })
+  on('tool.call', () => ({ result: { text: 'ran' } }))
+  await $.command.run({ command: 'bhop', args: 'on' })
+  const denied: any = await $.tool.call({ tool: 'Read', file_path: '/vault/note.md' })
+  expect(String(denied.deny ?? denied.text)).toContain('차단 경로')
+})
+
+test('a moved folder that is a link is blocked at its other end too', async ($, on) => {
+  engine(on, { key: 'K', dirs: '/link', realPath: '/real/keys' })
+  on('tool.call', () => ({ result: { text: 'ran' } }))
+  await $.command.run({ command: 'bhop', args: 'on' })
+  const denied: any = await $.tool.call({ tool: 'Read', file_path: '/real/keys/credentials.json' })
+  expect(String(denied.deny ?? denied.text)).toContain('차단 경로')
 })
 
 test('while off, blocked paths are not refused', async ($, on) => {
@@ -313,6 +330,13 @@ test('the pane counts what main judged false before; --fresh and forget look aga
   expect(seen.saved).toEqual([])
   expect((await $.command.run({ command: 'bhop', args: 'forget' })).text).toContain('기억한 후보가 없습니다')
   await pane.unmount()
+})
+
+test('a scan of too many groups is refused, not asked about', async ($, on) => {
+  const paths = Array.from({ length: 60 }, (_, i) => `src/big${i}.ts`)
+  const seen = engine(on, { key: 'K', listing: paths.map((p, i) => `100644 ${i} 0\t${p}\0`).join(''), sizes: '130000\n'.repeat(paths.length) })
+  expect((await $.command.run({ command: 'bhop', args: 'scan --yes' })).text).toContain('너무 넓습니다')
+  expect(seen.spawned.length).toBe(0)
 })
 
 test('시작 starts one scanner a group and shows the progress; 중지 stops it', async ($, on) => {
