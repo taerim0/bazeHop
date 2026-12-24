@@ -19,6 +19,7 @@ function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unkn
   on('env.get', (_: unknown, e: { name: string }) => (seen.isBroken ? { deny: 'broken' } : { value: env[e.name] }))
   on('fs.read', (_: unknown, e: any) => ({ value: opts.blocked && /home\W+u\W+bhop\W+blocked/.test(JSON.stringify(e)) ? opts.blocked : '' }))
   on('session.root', () => ({ value: '/proj' }))
+  on('session.id', () => ({ value: 's1' }))
   // No test can raise the engine's own model request, so a refused key is put in the state.
   on('state.set', { plugin: 'bazehop', key: 'route' }, (_: unknown, e: any, next: any) => next(seen.isKeyRefused ? { ...e, value: { kind: 'key-error', status: 401 } } : e))
   on('http.fetch', (_: unknown, e: any) => (JSON.stringify(e).includes('/models/') ? { value: { ok: opts.models !== undefined, status: 200, headers: {}, text: opts.models ?? '' } } : { value: { ok: seen.isOnline, status: seen.isOnline ? 200 : 500, headers: {}, text: JSON.stringify({ total: { remaining: seen.remaining } }) } }))
@@ -598,4 +599,26 @@ test("a scanner's tool call that cannot be judged is refused", async ($, on) => 
   const denied: any = await $.tool.call({ tool: 'Read', file_path: '/proj/src/a.ts', agentId: 'a1' })
   expect(String(denied.deny ?? denied.text)).toContain('확인하지 못해 막았습니다')
   expect(ran).toBe(0)
+})
+
+test('OFF in a conversation Ajou has answered, known from the store, says it may end', async ($, on) => {
+  const seen = engine(on, { key: 'K' })
+  await $.command.run({ command: 'bhop', args: 'on' })
+  expect((await $.command.run({ command: 'bhop', args: 'off' })).text).not.toContain('이어지지')
+  await $.command.run({ command: 'bhop', args: 'on' })
+  seen.saved = [{ id: 's1', at: 1 }]
+  expect((await $.command.run({ command: 'bhop', args: 'off' })).text).toContain('이어지지 않을 수')
+})
+
+test('the pane warns when the credits are about to end, and not of a new conversation', async ($, on) => {
+  const seen = engine(on, { key: 'K' })
+  seen.remaining = 150
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'power' })
+  expect(await pane.find({ type: 'Text', text: /얼마 남지 않았습니다/ })).toBeUndefined()
+  seen.saved = [{ id: 's1', at: 1 }]
+  await pane.press({ key: 'refresh' })
+  expect(await pane.find({ type: 'Text', text: /얼마 남지 않았습니다/ })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: /잔액이 150 남았습니다/ })).toBeDefined()
+  await pane.unmount()
 })

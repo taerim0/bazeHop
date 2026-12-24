@@ -11,7 +11,7 @@ export const DEFAULT_MODE: Mode = 'ajou-first'
 
 /** Labels say when Ajou is used, since that is what a person picks by. */
 export const MODES: readonly { value: Mode; label: string; about: string }[] = [
-  { value: 'ajou-first', label: '전부 Ajou', about: '메인 대화까지 모두 Ajou로 보냅니다. 소진되면 개인 계정으로 전환합니다.' },
+  { value: 'ajou-first', label: '전부 Ajou', about: '메인 대화까지 모두 Ajou로 보냅니다. 소진되면 개인 계정으로 보내지만, 쓰던 대화는 이어지지 않아 새 대화가 필요할 수 있습니다.' },
   { value: 'subagents', label: '서브에이전트만 · 요청할 때만', about: '"서브에이전트로 찾아 줘"처럼 요청한 작업만 Ajou로 보냅니다. 메인 대화는 개인 계정을 사용합니다.' },
   { value: 'subagents-auto', label: '서브에이전트만 · 알아서', about: '읽을 것이 많은 작업은 Claude가 알아서 서브에이전트에 맡겨 Ajou로 보냅니다. 메인 대화는 개인 계정을 사용합니다.' },
 ]
