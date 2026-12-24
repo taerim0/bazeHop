@@ -65,6 +65,9 @@ export function guideChange(wanted: boolean, messages: unknown): string | undefi
   return wanted ? GUIDE : GUIDE_END
 }
 
+/** Whether a row is this mod's own, not the person's. */
+export const isGuide = (text: string): boolean => text.includes(GUIDE) || text.includes(GUIDE_END)
+
 /** A mode from the store or a command, or undefined when it names none. */
 export function parseMode(value: unknown): Mode | undefined {
   return MODES.find(m => m.value === value)?.value

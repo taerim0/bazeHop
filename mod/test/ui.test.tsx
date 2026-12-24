@@ -15,7 +15,7 @@ const SURFACES = ['terminal', 'desktop'] as const
 /** Stands for the engine: a key in the env, an empty disk, a gateway with credit. */
 function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unknown; listing?: string; sizes?: string; isSpawnRefused?: boolean; repo?: boolean; models?: string; tokens?: number; dirs?: string; blocked?: string; realPath?: string; claudeDir?: string } = {}) {
   const env: Record<string, string | undefined> = { BAZE_API_KEY: opts.key, BAZE_API_BASE: 'http://gw.test', HOME: '/home/u', BHOP_DIR: opts.dirs, BAZE_CONFIG_DIR: opts.dirs, CLAUDE_CONFIG_DIR: opts.claudeDir }
-  const seen = { opened: 0, saved: opts.saved, isOnline: true, remaining: 7000, spawned: [] as any[], sum: 'sum1', onSubmit: (_: string) => {},isBroken: false, isKeyRefused: false, onRecall: undefined as (() => Promise<void>) | undefined }
+  const seen = { toasts: [] as string[], hasBox: true, draft: '', opened: 0, saved: opts.saved, isOnline: true, remaining: 7000, spawned: [] as any[], sum: 'sum1', onSubmit: (_: string) => {},isBroken: false, isKeyRefused: false, onRecall: undefined as (() => Promise<void>) | undefined }
   on('env.get', (_: unknown, e: { name: string }) => (seen.isBroken ? { deny: 'broken' } : { value: env[e.name] }))
   on('fs.read', (_: unknown, e: any) => ({ value: opts.blocked && /home\W+u\W+bhop\W+blocked/.test(JSON.stringify(e)) ? opts.blocked : '' }))
   on('session.root', () => ({ value: '/proj' }))
@@ -35,7 +35,13 @@ function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unkn
     const agentId = `a${seen.spawned.length}`
     return { model: 'haiku', agentId, result: { agentId, resolvedModel: 'haiku' } }
   })
-  on('ui.toast', () => ({ value: undefined }))
+  on('ui.toast', (_: unknown, e: any) => {
+    seen.toasts.push(JSON.stringify(e))
+    return { value: undefined }
+  })
+  on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
+  on('command.register', () => ({ value: undefined }))
+  on('agent.register', () => ({ value: undefined }))
   on('ui.status', () => ({ value: undefined }))
   on('ui.open', () => {
     seen.opened++
@@ -54,6 +60,15 @@ function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unkn
   on('store.set', (_: unknown, e: { value: unknown }) => {
     seen.saved = e.value
     return { value: undefined }
+  })
+  on('store.delete', () => {
+    seen.saved = undefined
+    return { value: undefined }
+  })
+  on('prompt.fill', (_: unknown, e: { text: string }) => {
+    if (!seen.hasBox) return { isFilled: false }
+    seen.draft = e.text
+    return { isFilled: true }
   })
   on('clock.now', () => ({ value: Date.UTC(2026, 11, 4, 6, 0) }))
   on('clock.every', () => ({ value: { cancel() {} } }))
@@ -621,4 +636,69 @@ test('the pane warns when the credits are about to end, and not of a new convers
   expect(await pane.find({ type: 'Text', text: /얼마 남지 않았습니다/ })).toBeDefined()
   expect(await pane.find({ type: 'Text', text: /잔액이 150 남았습니다/ })).toBeDefined()
   await pane.unmount()
+})
+
+const CARRY = { from: 's0', at: Date.UTC(2026, 11, 4, 5, 0), first: '첫 요청', text: 'NOTE', hasEnded: true, isTold: false }
+
+test('a new conversation puts the note of an earlier one in the prompt box, once', async ($, on) => {
+  const seen = engine(on, { key: 'K' })
+  seen.saved = CARRY
+  await $.command.run({ command: 'bhop', args: 'panel' })
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await ui.find({ type: 'Text', text: /첫 요청/ })).toBeDefined()
+    await ui.unmount()
+  }
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Text', text: /보내면 이 내용이 Ajou/ })).toBeUndefined()
+  seen.hasBox = false
+  await pane.press({ key: 'carry-use' })
+  expect(await pane.find({ key: 'carry-use' })).toBeDefined()
+  expect(seen.saved).toBeDefined()
+  seen.hasBox = true
+  await pane.press({ key: 'carry-use' })
+  expect(seen.draft).toBe('NOTE')
+  expect(await pane.find({ key: 'carry-use' })).toBeUndefined()
+  expect(seen.saved).toBeUndefined()
+  await pane.unmount()
+})
+
+test('the note says when it would go to Ajou, and 지우기 drops it unsent', async ($, on) => {
+  const seen = engine(on, { key: 'K' })
+  seen.saved = CARRY
+  await $.command.run({ command: 'bhop', args: 'on' })
+  await $.command.run({ command: 'bhop', args: 'panel' })
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Text', text: /보내면 이 내용이 Ajou/ })).toBeDefined()
+  await pane.press({ key: 'carry-drop' })
+  expect(await pane.find({ key: 'carry-drop' })).toBeUndefined()
+  expect(seen.draft).toBe('')
+  expect(seen.saved).toBeUndefined()
+  await pane.unmount()
+})
+
+test('the conversation that left the note is not offered it, nor is an old note', async ($, on) => {
+  const seen = engine(on, { key: 'K' })
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  for (const saved of [{ ...CARRY, from: 's1' }, { ...CARRY, at: 0 }]) {
+    seen.saved = saved
+    await $.command.run({ command: 'bhop', args: 'panel' })
+    expect(await pane.find({ key: 'carry-use' })).toBeUndefined()
+  }
+  await pane.unmount()
+})
+
+test('a new conversation is told once of one that was refused, and not of one that only ran low', async ($, on) => {
+  const seen = engine(on, { key: 'K' })
+  const told = async () => {
+    seen.toasts = []
+    await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true })
+    await new Promise(ok => setTimeout(ok, 100))
+    return seen.toasts.filter(t => t.includes('지난 대화 이어 쓰기')).length
+  }
+  seen.saved = { ...CARRY, hasEnded: false }
+  expect(await told()).toBe(0)
+  seen.saved = CARRY
+  expect(await told()).toBe(1)
+  expect(await told()).toBe(0)
 })

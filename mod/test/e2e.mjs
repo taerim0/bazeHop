@@ -4,7 +4,7 @@
 //
 //   CLAUDE_BIN=<Claude Code 2.1.334+ binary> node mod/test/e2e.mjs
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -188,6 +188,18 @@ function run(prompts, env, files = {}, isDone = () => true, flags = [], last = u
 const answers = log =>
   log.flatMap(q => JSON.parse(q.body).messages.flatMap(m => (Array.isArray(m.content) ? m.content : []).filter(b => b.type === 'tool_result').map(b => JSON.stringify(b.content).slice(0, 300)))).join(' | ')
 
+/** The note a conversation left for the next, from the store under its config folder. */
+function carried(config) {
+  for (const d of readdirSync(config, { recursive: true, withFileTypes: true })) {
+    if (!d.isFile() || !d.name.endsWith('.json')) continue
+    let found
+    try {
+      JSON.parse(readFileSync(join(d.parentPath, d.name), 'utf8'), (k, v) => (k.startsWith('carry:') && (found = v), v))
+    } catch { continue }
+    if (found) return found
+  }
+}
+
 /** Linux builds have no Grep tool: there agents search with the shell. */
 const hasNoGrep = log => answers(log).includes('No such tool available: Grep')
 
@@ -226,7 +238,7 @@ async function scenario(label, gwAnswer, prompts, personalAnswer = {}, files = u
   const r = await run(prompts, env, files, isDone && (() => isDone(personal.log, gw.log)), flags, steps)
   personal.close()
   gw.close()
-  return { label, ...r, personal: personal.log, gw: gw.log }
+  return { label, ...r, config, personal: personal.log, gw: gw.log }
 }
 
 function noLeak(s, req) {
@@ -282,6 +294,8 @@ job(async () => {
     const [, first, second, third] = r.results.map(String)
     check('end: Ajou answers first', first === 'FROM_ajou', first)
     check('end: the person is told to open a new conversation', [second, third].every(t => t.includes('새 대화를 열면')), JSON.stringify([second, third]))
+    const note = carried(r.config)
+    check('end: a note is left of what was asked and answered', note?.hasEnded === true && ['- one', '- two', 'FROM_ajou'].every(s => note.text.includes(s)) && !/API Error|bhop/.test(note.text), JSON.stringify(note))
     check('end: warned once before it', r.toasts.filter(t => t.includes('잔액이 150 남았습니다')).length === 1, JSON.stringify(r.toasts))
     check('end: the switch says the conversation may end', r.toasts.some(t => t.includes('소진되어') && t.includes('이어지지 않을 수')), JSON.stringify(r.toasts))
     check('end: the history goes to personal as it is', r.personal.length > 0 && r.personal.every(q => refuses(q.body) && !q.body.includes(COMMON_RULE)), `${r.personal.length} requests`)
@@ -292,11 +306,17 @@ job(async () => {
     check('off: a refused conversation is told of', String(r.results[3]).includes('새 대화를 열면'), r.results[3])
   })
   job(async () => {
+    const r = await scenario('low', { balance: 150 }, ['/bhop on', 'one', 'two'])
+    const note = carried(r.config)
+    check('low: a note is left before the end, kept up with each turn', note?.hasEnded === false && note.text.includes('- two'), JSON.stringify(note))
+  })
+  job(async () => {
     const r = await scenario('own 403', {}, ['hi'], { status: 403 })
     check("a 403 of the personal account's own is left as it is", r.results.length > 0 && !JSON.stringify(r.results).includes('bhop'), JSON.stringify(r.results))
   })
   job(async () => {
     const r = await scenario('402 with credits left', { status: 402, balance: 2000 }, ['/bhop on', 'one', '/bhop status', 'two'])
+    check('402 before any Ajou answer: no note', carried(r.config) === undefined)
     check('402 with credits left: does not go back at once', r.gw.length === 1 && r.results[3] === 'FROM_personal', `${r.gw.length} requests ${JSON.stringify(r.results)}`)
     check('402 before any Ajou answer: no word of an end', !r.toasts.some(t => t.includes('이어지지')), JSON.stringify(r.toasts))
   })
