@@ -1,7 +1,8 @@
 /** Where requests go while bhop is on. */
 export type Route =
   | { kind: 'ajou' }
-  | { kind: 'exhausted'; at: number }
+  /** `left`: the balance last read before Ajou refused. */
+  | { kind: 'exhausted'; at: number; left?: number | null }
   | { kind: 'key-error'; status: number }
   | { kind: 'no-key' }
 
@@ -65,6 +66,10 @@ declare module 'claude-code' {
       subagentModel: string | null
       /** What Ajou serves to Claude Code, once asked. */
       models: Model[]
+      /** The session whose credits were last found low. */
+      lowIn: string | null
+      /** The session the personal account did not go on with. */
+      endedIn: string | null
     }
   }
 }

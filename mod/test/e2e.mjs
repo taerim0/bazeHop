@@ -67,7 +67,9 @@ function server(name, answer) {
         return res.end('{"input_tokens":1,"data":[]}')
       }
       log.push({ url: req.url, headers: req.headers, body })
-      const status = answer.recovers && log.length > 1 ? 200 : (answer.status ?? 200)
+      // `refuses`: which bodies the account does not go on with; `endsAfter`: how many answers the credits last.
+      const own = answer.refuses?.(body) ? 403 : answer.endsAfter !== undefined && log.length > answer.endsAfter ? 402 : answer.status
+      const status = answer.recovers && log.length > 1 ? 200 : (own ?? 200)
       if (status !== 200) {
         res.writeHead(status, { 'content-type': 'application/json' })
         return res.end(JSON.stringify({ detail: { code: status, message: `fake ${status}` } }))
@@ -271,6 +273,42 @@ job(async () => {
   check('402: second prompt answered by personal', r.results[2] === 'FROM_personal', JSON.stringify(r.results) + ' personal=' + r.personal.length)
   check('402: gateway tried once only', r.gw.length === 1, `${r.gw.length} requests`)
   check('402: personal never gets baze.md', r.personal.every(q => !q.body.includes(COMMON_RULE) && !q.body.includes(PROJECT_RULE)))
+})
+// 3a. the credits end in a conversation Ajou has answered, and the personal account does not go on with it
+job(async () => {
+  const refuses = body => body.includes('FROM_ajou')
+  job(async () => {
+    const r = await scenario('end', { endsAfter: 1, balance: 150 }, ['/bhop on', 'one', 'two', 'three'], { refuses })
+    const [, first, second, third] = r.results.map(String)
+    check('end: Ajou answers first', first === 'FROM_ajou', first)
+    check('end: the person is told to open a new conversation', [second, third].every(t => t.includes('새 대화를 열면')), JSON.stringify([second, third]))
+    check('end: warned once before it', r.toasts.filter(t => t.includes('잔액이 150 남았습니다')).length === 1, JSON.stringify(r.toasts))
+    check('end: the switch says the conversation may end', r.toasts.some(t => t.includes('소진되어') && t.includes('이어지지 않을 수')), JSON.stringify(r.toasts))
+    check('end: the history goes to personal as it is', r.personal.length > 0 && r.personal.every(q => refuses(q.body) && !q.body.includes(COMMON_RULE)), `${r.personal.length} requests`)
+  })
+  job(async () => {
+    const r = await scenario('end by off', {}, ['/bhop on', 'one', '/bhop off', 'two'], { refuses })
+    check('off: says the conversation may end', String(r.results[2]).includes('이어지지 않을 수'), r.results[2])
+    check('off: a refused conversation is told of', String(r.results[3]).includes('새 대화를 열면'), r.results[3])
+  })
+  job(async () => {
+    const r = await scenario('own 403', {}, ['hi'], { status: 403 })
+    check("a 403 of the personal account's own is left as it is", r.results.length > 0 && !JSON.stringify(r.results).includes('bhop'), JSON.stringify(r.results))
+  })
+  job(async () => {
+    const r = await scenario('402 with credits left', { status: 402, balance: 2000 }, ['/bhop on', 'one', '/bhop status', 'two'])
+    check('402 with credits left: does not go back at once', r.gw.length === 1 && r.results[3] === 'FROM_personal', `${r.gw.length} requests ${JSON.stringify(r.results)}`)
+    check('402 before any Ajou answer: no word of an end', !r.toasts.some(t => t.includes('이어지지')), JSON.stringify(r.toasts))
+  })
+  job(async () => {
+    const spawns = [{ description: 'probe', prompt: AGENT_TASK, subagent_type: 'general-purpose' }]
+    const isAgent = q => q.headers['x-claude-code-agent-id'] !== undefined
+    const files = { 'a.js': 'PLAIN\n' }
+    const said = p => p.some(q => !isAgent(q) && q.body.includes('새 서브에이전트에 맡겨'))
+    const r = await scenario('agent end', { endsAfter: 1, calls: { tool: 'Read', input: { file_path: 'a.js' } } }, ['/bhop mode subagents', '/bhop on', MAIN_SECRET], { spawns, refuses: body => body.includes(AGENT_TASK) && !body.includes(MAIN_SECRET) }, files, said)
+    check('end of a subagent: main learns why', said(r.personal), `${r.gw.length} to Ajou, ${r.personal.length} personal`)
+    check('end of a subagent: main goes on', r.results.at(-1) === 'FROM_personal', JSON.stringify(r.results))
+  })
 })
 // 3b. 401, 403: the key is refused, so nothing more goes to Ajou until ON is pressed again
 for (const status of [401, 403]) {

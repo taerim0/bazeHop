@@ -41,6 +41,7 @@ import {
   takeReport,
 } from './run'
 import { markAsked, takeVerdicts } from './recall'
+import { addMet, endText, isLow, isRefilled, lowText, MAY_END, parseMet } from './credit'
 import { daysToReset, isWide, MONTHLY, percentLeft, perDay, RING, ringSvg } from './view'
 import type { Route, RulesInfo, Switch } from '../types'
 
@@ -50,8 +51,6 @@ import type { Route, RulesInfo, Switch } from '../types'
 // Ajou requests carry the person's baze.md rules instead of their private
 // global instructions (§4).
 
-/** Below this balance an exhausted route does not try Ajou again. */
-const RESUME_AT = 100
 const POLL_MS = 5 * 60 * 1000
 
 const isOn = atom({ plugin: 'bazehop', key: 'isOn' } as const, false)
@@ -70,6 +69,10 @@ const models = atom({ plugin: 'bazehop', key: 'models' } as const, [] as Model[]
 
 /** With `confirm`: what the first request takes, where that is much. */
 const confirmCost = atom({ plugin: 'bazehop', key: 'confirmCost' } as const, null as FirstCost | null)
+
+/** The conversation whose credits were last found low, and the one the personal account refused. */
+const lowIn = atom({ plugin: 'bazehop', key: 'lowIn' } as const, null as string | null)
+const endedIn = atom({ plugin: 'bazehop', key: 'endedIn' } as const, null as string | null)
 
 type BazeMd = { text?: string; isRefused: boolean }
 
@@ -142,6 +145,54 @@ const UNSAFE_QUIET_MS = 10 * 60 * 1000
 
 let poll: { cancel: () => void } | undefined
 
+const MET_KEY = 'ajou-sessions'
+/** The conversation Ajou answered in this process, noted in the store already. */
+let metId: string | undefined
+/** Subagents Ajou has answered. */
+const metAgents = new Set<string>()
+/** The balance as main's turn began, and what its last one took. */
+let turnFrom: number | null = null
+let lastSpent = 0
+
+/** Notes that Ajou has answered this conversation; the store keeps it for a later resume. */
+async function noteMet($: $): Promise<void> {
+  // Nothing here may fail the request: Ajou has answered it.
+  try {
+    const id = await $.session.id()
+    if (metId === id) return
+    metId = id
+    await $.store.set(MET_KEY, addMet(parseMet(await $.store.get(MET_KEY)), id, await $.clock.now()))
+  } catch {
+    // known in this process at least
+  }
+}
+
+/** Whether Ajou has ever answered this conversation. */
+async function hasMet($: $): Promise<boolean> {
+  try {
+    const id = await $.session.id()
+    return metId === id || parseMet(await $.store.get(MET_KEY)).some(m => m.id === id)
+  } catch {
+    return false
+  }
+}
+
+/** Says once a conversation that its credits are about to end. */
+async function warnLow($: $, left: number): Promise<void> {
+  if (!(await read($, isOn)) || mainStaysPersonal(await read($, mode)) || (await read($, route)).kind !== 'ajou') return
+  const spent = Math.max(lastSpent, turnFrom === null ? 0 : turnFrom - left)
+  const id = await $.session.id()
+  const told = (await read($, lowIn)) === id
+  if (!isLow(left, spent)) {
+    // A refill: the next end is told of anew.
+    if (told && left > (turnFrom ?? left)) await update($, lowIn, () => null)
+    return
+  }
+  if (told || !(await hasMet($))) return
+  await update($, lowIn, () => id)
+  $.ui.toast(`bhop: ${lowText(fmt(left))}`)
+}
+
 /** Where requests go now, in words. */
 function whereText(on_: boolean, r: Route, m: Mode): string {
   if (!on_) return 'OFF · 개인 계정'
@@ -174,6 +225,15 @@ async function logSwitch($: $, text: string) {
   await update($, switches, list => [...list, { at, text }].slice(-20))
 }
 
+/** Main's turn begins and ends: what it took tells how long the rest will last. */
+async function beginTurn($: $): Promise<void> {
+  turnFrom = await read($, balance)
+}
+async function endTurn($: $): Promise<void> {
+  const left = await read($, balance)
+  if (turnFrom !== null && left !== null) lastSpent = Math.max(0, turnFrom - left)
+}
+
 async function refreshBalance($: $) {
   const cred = await loadCred($)
   if (!cred) return
@@ -188,7 +248,10 @@ async function refreshBalance($: $) {
     if (!Number.isFinite(left)) return
     await update($, balance, () => left)
     const r = await read($, route)
-    if (r.kind === 'exhausted' && left >= RESUME_AT && (await read($, isOn))) {
+    await warnLow($, left)
+    // The figure at the refusal was read a request earlier: a lower one since is the truer.
+    if (r.kind === 'exhausted' && typeof r.left === 'number' && left < r.left) await update($, route, () => ({ ...r, left }) as Route)
+    if (r.kind === 'exhausted' && isRefilled(left, r.left) && (await read($, isOn))) {
       // Blocked paths were free to use meanwhile, so ask as `turnOn` does.
       const why = mainStaysPersonal(await read($, mode)) ? undefined : await whyAsk($)
       if (why) {
@@ -316,17 +379,18 @@ async function turnOn($: $, force = false): Promise<string> {
   startPoll($)
   await Promise.all([refreshBalance($), refreshRules($), refreshModels($)])
   if (mainStaysPersonal(m)) return 'bhop ON: 지금부터 시작하는 서브에이전트의 요청만 Ajou 크레딧으로 보냅니다. 메인 대화는 개인 계정을 사용합니다.'
-  return 'bhop ON: 이 세션의 모델 요청을 Ajou 크레딧으로 보냅니다. 소진되면 개인 계정으로 넘어갑니다. 이미 대화에 있는 내용도 Ajou로 전송됩니다.'
+  return 'bhop ON: 이 세션의 모델 요청을 Ajou 크레딧으로 보냅니다. 이미 대화에 있는 내용도 Ajou로 전송됩니다. 크레딧이 떨어지면 개인 계정으로 보내지만, Ajou에서 쓰던 대화는 이어지지 않을 수 있습니다.'
 }
 
 async function turnOff($: $): Promise<string> {
+  const isMain = (await read($, isOn)) && !mainStaysPersonal(await read($, mode))
   await update($, confirm, () => null)
   await update($, isOn, () => false)
   cleanAgents = new Set()
   await logSwitch($, 'OFF → 개인')
   poll?.cancel()
   poll = undefined
-  return 'bhop OFF: 개인 계정만 사용합니다.'
+  return `bhop OFF: 개인 계정만 사용합니다.${isMain && (await hasMet($)) ? ` ${MAY_END}` : ''}`
 }
 
 /**
@@ -352,19 +416,20 @@ async function setMode($: $, to: Mode, force = false): Promise<string> {
     await update($, mode, () => to)
     if (on_) await logSwitch($, `모드 → ${label}`)
   }
+  const end = on_ && !mainStaysPersonal(from) && mainStaysPersonal(to) && (await hasMet($)) ? ` ${MAY_END}` : ''
   try {
     await $.store.set(MODE_KEY, to)
   } catch {
-    return `bhop 모드: ${label}. ${about} 저장하지 못해 이 세션에만 적용됩니다.`
+    return `bhop 모드: ${label}. ${about} 저장하지 못해 이 세션에만 적용됩니다.${end}`
   }
-  return `bhop 모드: ${label}. ${about}`
+  return `bhop 모드: ${label}. ${about}${end}`
 }
 
 /** A button's press: switch, and say so in one short toast. */
 async function togglePower($: $) {
   if (await read($, isOn)) {
-    await turnOff($)
-    $.ui.toast('bhop OFF → 개인 계정')
+    const said = await turnOff($)
+    $.ui.toast(said.includes(MAY_END) ? said : 'bhop OFF → 개인 계정')
     return
   }
   const said = await turnOn($)
@@ -449,15 +514,32 @@ async function keepVerdicts($: $, turnId: string, report: string | undefined): P
   if (kept) $.ui.toast(`bhop: 아님으로 판정한 후보 ${kept}개를 다음 분석부터 찾지 않습니다.`)
 }
 
-/** The answer a scanner's request gets instead of the personal account's. */
-const refused = (why: string) => ({
+/** The answer a request gets in place of an account's own. */
+const answerWith = (message: string) => ({
   value: {
     status: 400,
     ok: false,
     headers: { 'content-type': 'application/json' },
-    text: JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: `bhop 분석: ${why}` } }),
+    text: JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message } }),
   },
 })
+/** What a scanner's request gets instead of the personal account's answer. */
+const refused = (why: string) => answerWith(`bhop 분석: ${why}`)
+
+/**
+ * What to say where the personal account would not go on with what Ajou has
+ * answered; undefined for any other answer. Claude Code keeps a conversation to
+ * its organization, so nothing is tried to get past it.
+ */
+async function endOf($: $, status: number, agent: string | undefined): Promise<string | undefined> {
+  if (status !== 403) return undefined
+  // An agent may carry main's history, so what main met counts for it too.
+  if (agent !== undefined) return metAgents.has(agent) || (await hasMet($)) ? endText(true) : undefined
+  if (!(await hasMet($))) return undefined
+  const id = await $.session.id().catch(() => null)
+  await update($, endedIn, () => id)
+  return endText(false)
+}
 
 /** `/bhop scan [경로] [--changed] [--fresh] [--yes]`, and its kin alike; the message to show. */
 async function scanCommand($: $, kind: ScanKind, args: string): Promise<string> {
@@ -580,6 +662,10 @@ export const register: Register = on => {
     const cost = await read($, confirmCost)
     const s = await scanView($)
     const now = await $.clock.now()
+    const here = await $.session.id().catch(() => undefined)
+    const isMainOnAjou = on_ && r.kind === 'ajou' && !mainStaysPersonal(m)
+    const hasEnded = !isMainOnAjou && (await read($, endedIn)) === here
+    const isNearEnd = isMainOnAjou && b !== null && (await read($, lowIn)) === here
     const days = daysToReset(now)
     const pct = b === null ? 0 : percentLeft(b)
     const { dot, color } = dotOf(on_, r)
@@ -725,6 +811,12 @@ export const register: Register = on => {
             </Box>
           </Box>
         )}
+        {(hasEnded || isNearEnd) && (
+          <Box key="end" flexDirection="column" marginBottom={1}>
+            <Text bold>⚠ {hasEnded ? '새 대화가 필요합니다' : '크레딧이 얼마 남지 않았습니다'}</Text>
+            <Text>{hasEnded ? 'Ajou에서 답을 받은 대화라 개인 계정이 이어받지 않는 것으로 보입니다. 새 대화를 열면 개인 계정으로 계속할 수 있습니다.' : lowText(fmt(b ?? 0))}</Text>
+          </Box>
+        )}
         {s && (
           <Box key="scan" flexDirection="column" marginBottom={1} paddingX={1} borderStyle="round" borderColor="promptBorder">
             <Text weight="semibold">
@@ -850,7 +942,10 @@ export const register: Register = on => {
   for (const agent of SCAN_TYPES) on('agent.offer', { agent }, () => ({ isOffered: false }))
 
   on('turn.start', ($, e, next) => {
-    if (e.agentId === undefined) markAsked(e.turnId, e.text)
+    if (e.agentId === undefined) {
+      markAsked(e.turnId, e.text)
+      return beginTurn($).then(() => next(e))
+    }
     return next(e)
   })
 
@@ -858,7 +953,10 @@ export const register: Register = on => {
     const result = await next(e)
     const answer = e.reason === 'answer' ? e.answer : undefined
     if (e.agentId !== undefined) await finishScan($, await endScanner($, e.agentId, answer))
-    else await keepVerdicts($, e.turnId, answer)
+    else {
+      await endTurn($)
+      await keepVerdicts($, e.turnId, answer)
+    }
     return result
   })
 
@@ -890,16 +988,21 @@ export const register: Register = on => {
       const why = await stopRefused($, sent.value.status)
       return why === undefined ? sent : refused(why)
     }
-    if (!(await read($, isOn))) return next(e)
-    if ((await read($, route)).kind !== 'ajou') return next(e)
-    if (!goesToAjou(await read($, mode), agent, cleanAgents)) return next(e)
+    const toPersonal = async () => {
+      const sent = await next(e)
+      const end = sent.deny === undefined ? await endOf($, sent.value.status, agent) : undefined
+      return end === undefined ? sent : answerWith(end)
+    }
+    if (!(await read($, isOn))) return toPersonal()
+    if ((await read($, route)).kind !== 'ajou') return toPersonal()
+    if (!goesToAjou(await read($, mode), agent, cleanAgents)) return toPersonal()
 
     const cred = await loadCred($)
     if (!cred) {
       await update($, route, () => ({ kind: 'no-key' }) as Route)
       await logSwitch($, 'Ajou 키 없음 → 개인')
       $.ui.toast(`bhop: Ajou 키가 없어 개인 계정으로 보냅니다. ${LOGIN} 후 다시 켜 주십시오.`)
-      return next(e)
+      return toPersonal()
     }
     const body = gatewayBody(e.init?.body, await connectors($), await loadRules($))
     if (body === undefined) {
@@ -908,27 +1011,33 @@ export const register: Register = on => {
         await logSwitch($, '개인 지침 표시가 섞인 요청 → 개인')
         $.ui.toast('bhop: 요청에 개인 지침 표시가 섞여 있어 Ajou 대신 개인 계정으로 보냅니다. 이 내용이 대화에 남아 있는 동안 계속됩니다.')
       }
-      return next(e)
+      return toPersonal()
     }
 
     const routed = await next(toGateway(e, url, cred, body))
-    if (routed.deny !== undefined) return next(e)
+    if (routed.deny !== undefined) return toPersonal()
 
     const status = routed.value.status
     if (!FALLBACK.has(status)) {
-      if (routed.value.ok) void refreshBalance($)
+      if (routed.value.ok) {
+        if (agent === undefined) await noteMet($)
+        else metAgents.add(agent)
+        void refreshBalance($)
+      }
       return routed
     }
+    const mayEnd = !mainStaysPersonal(await read($, mode)) && (await hasMet($)) ? ` ${MAY_END}` : ''
     if (status === 402) {
-      await update($, route, () => ({ kind: 'exhausted', at: Date.now() }) as Route)
+      const left = await read($, balance)
+      await update($, route, () => ({ kind: 'exhausted', at: Date.now(), left }) as Route)
       await logSwitch($, 'Ajou 소진(402) → 개인')
-      $.ui.toast('bhop: Ajou 크레딧이 소진되어 개인 계정으로 전환합니다.')
+      $.ui.toast(`bhop: Ajou 크레딧이 소진되어 개인 계정으로 전환합니다.${mayEnd}`)
     } else if (status === 401 || status === 403) {
       await update($, route, () => ({ kind: 'key-error', status }) as Route)
       await logSwitch($, `Ajou 키 거절(${status}) → 개인`)
-      $.ui.toast(`bhop: Ajou 키가 거절되어(${status}) 개인 계정으로 전환합니다.`)
+      $.ui.toast(`bhop: Ajou 키가 거절되어(${status}) 개인 계정으로 전환합니다.${mayEnd}`)
     }
-    return next(e)
+    return toPersonal()
   }).catch(($, e, next) => {
     const agent = agentOf(e.init?.headers as Record<string, string> | undefined)
     return agent !== undefined && isScanner(agent) ? refused('요청을 처리하지 못했습니다.') : next(e)
