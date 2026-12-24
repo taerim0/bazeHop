@@ -13,8 +13,8 @@ const PANE = {
 const SURFACES = ['terminal', 'desktop'] as const
 
 /** Stands for the engine: a key in the env, an empty disk, a gateway with credit. */
-function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unknown; listing?: string; sizes?: string; isSpawnRefused?: boolean; repo?: boolean; models?: string; tokens?: number; dirs?: string; blocked?: string; realPath?: string } = {}) {
-  const env: Record<string, string | undefined> = { BAZE_API_KEY: opts.key, BAZE_API_BASE: 'http://gw.test', HOME: '/home/u', BHOP_DIR: opts.dirs, BAZE_CONFIG_DIR: opts.dirs }
+function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unknown; listing?: string; sizes?: string; isSpawnRefused?: boolean; repo?: boolean; models?: string; tokens?: number; dirs?: string; blocked?: string; realPath?: string; claudeDir?: string } = {}) {
+  const env: Record<string, string | undefined> = { BAZE_API_KEY: opts.key, BAZE_API_BASE: 'http://gw.test', HOME: '/home/u', BHOP_DIR: opts.dirs, BAZE_CONFIG_DIR: opts.dirs, CLAUDE_CONFIG_DIR: opts.claudeDir }
   const seen = { opened: 0, saved: opts.saved, isOnline: true, remaining: 7000, spawned: [] as any[], sum: 'sum1', onSubmit: (_: string) => {},isBroken: false, isKeyRefused: false, onRecall: undefined as (() => Promise<void>) | undefined }
   on('env.get', (_: unknown, e: { name: string }) => (seen.isBroken ? { deny: 'broken' } : { value: env[e.name] }))
   on('fs.read', (_: unknown, e: any) => ({ value: opts.blocked && /home\W+u\W+bhop\W+blocked/.test(JSON.stringify(e)) ? opts.blocked : '' }))
@@ -174,6 +174,35 @@ test('a moved folder that is a link is blocked at its other end too', async ($, 
   await $.command.run({ command: 'bhop', args: 'on' })
   const denied: any = await $.tool.call({ tool: 'Read', file_path: '/real/keys/credentials.json' })
   expect(String(denied.deny ?? denied.text)).toContain('차단 경로')
+})
+
+test('a blocked folder that is a link is blocked at its other end too', async ($, on) => {
+  engine(on, { key: 'K', blocked: '/Vault\n' })
+  const links: [RegExp, string][] = [[/[\\/]Vault"/, '/mnt/disk/private'], [/\.claude[\\/]+projects"/, '/mnt/disk/claude'], [/\.claude[\\/]+CLAUDE\.md"/, '/mnt/dotfiles/global.md']]
+  on('fs.stat', (_: unknown, e: any) => {
+    const to = links.find(([at]) => at.test(JSON.stringify(e)))?.[1]
+    return to ? { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: true, realPath: to } } : { deny: 'ENOENT' }
+  })
+  on('tool.call', () => ({ result: { text: 'ran' } }))
+  await $.command.run({ command: 'bhop', args: 'on' })
+  for (const file_path of ['/mnt/disk/private/a.md', '/mnt/disk/claude/x/memory/a.md', '/mnt/dotfiles/global.md']) {
+    const denied: any = await $.tool.call({ tool: 'Read', file_path })
+    expect(String(denied.deny ?? denied.text)).toContain('차단 경로')
+  }
+  for (const file_path of ['/mnt/disk/a.md', '/mnt/disk/claude/x/s/tool-results/a.txt']) {
+    const ran: any = await $.tool.call({ tool: 'Read', file_path })
+    expect(ran.deny).toBeUndefined()
+  }
+})
+
+test("Claude's own files are blocked where CLAUDE_CONFIG_DIR put them", async ($, on) => {
+  engine(on, { key: 'K', claudeDir: '/cfg' })
+  on('tool.call', () => ({ result: { text: 'ran' } }))
+  await $.command.run({ command: 'bhop', args: 'on' })
+  const denied: any = await $.tool.call({ tool: 'Read', file_path: '/cfg/.credentials.json' })
+  expect(String(denied.deny ?? denied.text)).toContain('차단 경로(CLAUDE_CONFIG_DIR/.credentials.json)')
+  const ran: any = await $.tool.call({ tool: 'Read', file_path: '/proj/.claude/CLAUDE.md' })
+  expect(ran.deny).toBeUndefined()
 })
 
 test('while off, blocked paths are not refused', async ($, on) => {
