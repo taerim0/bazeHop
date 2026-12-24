@@ -65,21 +65,22 @@ export async function forget($: $, repo: Repo): Promise<number> {
   return length
 }
 
-/** The candidates main is judging, by their number in its report less one. */
-type Asked = {
+/** The candidates of one analysis main is to judge, by their number in its report less one. */
+export type Asked = {
   repo: Repo
   scan: ScanKind
   /** The repository's files, new ones not yet added too: a reason may rest on one. */
   files: string[]
   found: { finding: Finding; file?: string; sums: Map<string, string>; prior?: Dismissed }[]
-  /** Whether the turn that asks has begun. */
-  isAsked: boolean
+  /** What main is asked with, once submitted, and the turn that began with it. */
+  prompt?: string
+  turnId?: string
 }
-let asked: Asked | undefined
+/** One analysis may end while main still judges another, so there may be several. */
+let asked: Asked[] = []
 
-/** Notes what main is about to be asked, with the files as they are now; each candidate's file, or nothing where it cannot. */
-export async function noteAsked($: $, repo: Repo | undefined, scan: ScanKind, found: readonly Finding[], prior: readonly Dismissed[]): Promise<(string | undefined)[] | undefined> {
-  asked = undefined
+/** What main is about to be asked, with the files as they are now, or nothing where they cannot be told. */
+export async function noteAsked($: $, repo: Repo | undefined, scan: ScanKind, found: readonly Finding[], prior: readonly Dismissed[]): Promise<Asked | undefined> {
   if (!repo || !found.length) return undefined
   try {
     const root = await $.session.root()
@@ -93,35 +94,52 @@ export async function noteAsked($: $, repo: Repo | undefined, scan: ScanKind, fo
     })
     const rests = rows.map(r => (r.file ? restsOn(r.file, [r.finding.how, r.finding.evidence], files) : []))
     const sums = await sumsOf($, repo, rests.flat())
-    asked = {
+    return {
       repo,
       scan,
       files,
       found: rows.map((r, i) => ({ ...r, sums: new Map(rests[i]!.flatMap(p => (sums.has(p) ? [[p, sums.get(p)!] as const] : []))), prior: r.file ? priorOf(prior, r.file, r.finding.line) : undefined })),
-      isAsked: false,
     }
-    return rows.map(r => r.file)
   } catch {
     // Main still reports; its judgement is not kept.
     return undefined
   }
 }
 
-/** Main's turn on those candidates has begun. */
-export const markAsked = (): void => {
-  if (asked) asked.isAsked = true
+/** Waits for the turn that `prompt` begins. */
+export function awaitTurn(a: Asked, prompt: string): void {
+  a.prompt = prompt
+  asked.push(a)
+}
+
+/** That prompt did not go out. */
+export const forgetAsked = (a: Asked): void => {
+  asked = asked.filter(x => x !== a)
+}
+
+/** A turn of main's has begun with `text`: notes whose candidates it judges. */
+export function markAsked(turnId: string, text: string): void {
+  let rest = text
+  for (const a of asked) {
+    // Cut out, so that the same analysis run twice does not take one prompt for two.
+    if (a.turnId !== undefined || !a.prompt || !rest.includes(a.prompt)) continue
+    a.turnId = turnId
+    rest = rest.replace(a.prompt, () => '')
+  }
 }
 
 /**
- * Reads main's report: keeps the candidates it lists as false, and drops an
- * earlier judgement it did not repeat. How many it now keeps from this report.
+ * Reads the report of the turn that asked: keeps the candidates it lists as
+ * false, and drops an earlier judgement it did not repeat. A turn that was cut
+ * off has no report and changes nothing. How many it now keeps from this report.
  */
-export async function takeVerdicts($: $, report: string): Promise<number> {
-  const a = asked
-  if (!a) return 0
+export async function takeVerdicts($: $, turnId: string, report: string | undefined): Promise<number> {
+  const judged = asked.filter(a => a.turnId === turnId)
+  asked = asked.filter(a => a.turnId !== turnId)
+  const a = judged[0]
+  // Asked of two at once, a number does not say whose it is.
+  if (!a || judged.length > 1 || report === undefined) return 0
   const said = parseVerdicts(report, a.found.length)
-  if (said === undefined && !a.isAsked) return 0
-  asked = undefined
   const at = await $.clock.now()
   const named = a.found.map((f, i) => (f.file && said?.has(i + 1) ? restsOn(f.file, [f.finding.how, f.finding.evidence, said.get(i + 1)!], a.files) : []))
   const sums = await sumsOf($, a.repo, named.flat())

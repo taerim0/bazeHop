@@ -393,8 +393,9 @@ const text = (v: unknown, max: number): string => (typeof v === 'string' ? v : v
 
 /** Reads an agent's answer; one of another shape is kept as it is, not dropped. */
 export function parseAnswer(answer: string): GroupResult {
-  const blocks = [...answer.matchAll(/```(?:json)?\s*\n([\s\S]*?)```/g)].map(m => m[1]!)
-  for (const block of [...blocks.reverse(), answer]) {
+  // Code quoted in a finding may hold a fence, but never at the start of a line.
+  const blocks = [...answer.matchAll(/```(?:json)?\s*\n([\s\S]*?)\n```/g)].map(m => m[1]!)
+  for (const block of [...blocks.reverse(), answer.slice(answer.indexOf('{'), answer.lastIndexOf('}') + 1)]) {
     try {
       const v = JSON.parse(block) as { findings?: unknown; files?: unknown }
       if (!v || !Array.isArray(v.findings)) continue

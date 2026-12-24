@@ -40,7 +40,7 @@ import {
   stopScan,
   takeReport,
 } from './run'
-import { takeVerdicts } from './recall'
+import { markAsked, takeVerdicts } from './recall'
 import { daysToReset, isWide, MONTHLY, percentLeft, perDay, RING, ringSvg } from './view'
 import type { Route, RulesInfo, Switch } from '../types'
 
@@ -373,20 +373,27 @@ async function togglePower($: $) {
   else $.ui.toast(said)
 }
 
+/**
+ * Whether the question in `confirm` is about a change to `ajou-first`. In that
+ * mode already, it is about ON again after the requests went personal.
+ */
+const asksMode = (on_: boolean, m: Mode) => on_ && m !== 'ajou-first'
+
 /** The pane's answer to the blocked-path question. */
 async function answerConfirm($: $, yes: boolean) {
+  const isMode = asksMode(await read($, isOn), await read($, mode))
   if (!yes) {
     await update($, confirm, () => null)
-    $.ui.toast((await read($, isOn)) ? 'bhop: 모드를 바꾸지 않았습니다.' : 'bhop: 켜지 않았습니다.')
+    $.ui.toast(isMode ? 'bhop: 모드를 바꾸지 않았습니다.' : 'bhop: 켜지 않았습니다.')
     return
   }
-  // Already on: the question came from a change to `ajou-first`.
-  if (await read($, isOn)) {
+  if (isMode) {
     $.ui.toast(await setMode($, 'ajou-first', true))
     return
   }
   const said = await turnOn($, true)
-  $.ui.toast((await read($, isOn)) ? 'bhop ON → Ajou' : said)
+  // Without a key it may still be on, but personal.
+  $.ui.toast((await read($, isOn)) && (await read($, route)).kind === 'ajou' ? 'bhop ON → Ajou' : said)
 }
 
 /** The pane's mode picker. */
@@ -437,8 +444,8 @@ async function finishScan($: $, over: Run | undefined): Promise<void> {
 }
 
 /** Keeps what main's report judged false, and says so. A failure costs only that. */
-async function keepVerdicts($: $, report: string): Promise<void> {
-  const kept = await takeVerdicts($, report).catch(() => 0)
+async function keepVerdicts($: $, turnId: string, report: string | undefined): Promise<void> {
+  const kept = await takeVerdicts($, turnId, report).catch(() => 0)
   if (kept) $.ui.toast(`bhop: 아님으로 판정한 후보 ${kept}개를 다음 분석부터 찾지 않습니다.`)
 }
 
@@ -569,6 +576,7 @@ export const register: Register = on => {
     const list = await read($, models)
     const pickedRow = list.find(x => x.id === picked)
     const asked = await read($, confirm)
+    const isMode = asksMode(on_, m)
     const cost = await read($, confirmCost)
     const s = await scanView($)
     const now = await $.clock.now()
@@ -705,15 +713,15 @@ export const register: Register = on => {
       <Box flexDirection="column">
         {asked && (
           <Box flexDirection="column" marginBottom={1}>
-            <Text bold>⚠ {on_ ? '모드를 바꾸기' : '켜기'} 전에 확인해 주십시오</Text>
+            <Text bold>⚠ {isMode ? '모드를 바꾸기' : '켜기'} 전에 확인해 주십시오</Text>
             {asked.length > 0 && <Text>{hitsText(asked)}</Text>}
             {cost && <Text color="warning">{costText(cost)}{b === null ? '' : ` (남은 ${fmt(b)})`}</Text>}
             {cost && <Text size="caption" dimColor>새 대화에서 켜거나 서브에이전트만 보내는 모드를 쓰면 적게 듭니다.</Text>}
-            <Text>{on_ ? '바꾸면' : '켜면'} 지금까지의 대화 전체가 Ajou 게이트웨이로 전송됩니다.</Text>
+            <Text>{isMode ? '바꾸면' : '켜면'} 지금까지의 대화 전체가 Ajou 게이트웨이로 전송됩니다.</Text>
             <Box marginTop={1}>
-              <Button key="no" variant="primary" label={on_ ? '바꾸지 않기' : '켜지 않기'} onPress={() => answerConfirm($, false)} />
+              <Button key="no" variant="primary" label={isMode ? '바꾸지 않기' : '켜지 않기'} onPress={() => answerConfirm($, false)} />
               <Text> </Text>
-              <Button key="yes" label={on_ ? '그래도 바꾸기' : '그래도 켜기'} onPress={() => answerConfirm($, true)} />
+              <Button key="yes" label={isMode ? '그래도 바꾸기' : '그래도 켜기'} onPress={() => answerConfirm($, true)} />
             </Box>
           </Box>
         )}
@@ -841,10 +849,16 @@ export const register: Register = on => {
   // Only the commands start these.
   for (const agent of SCAN_TYPES) on('agent.offer', { agent }, () => ({ isOffered: false }))
 
+  on('turn.start', ($, e, next) => {
+    if (e.agentId === undefined) markAsked(e.turnId, e.text)
+    return next(e)
+  })
+
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
-    if (e.agentId !== undefined) await finishScan($, await endScanner($, e.agentId, e.reason === 'answer' ? e.answer : undefined))
-    else if (e.reason === 'answer') await keepVerdicts($, e.answer)
+    const answer = e.reason === 'answer' ? e.answer : undefined
+    if (e.agentId !== undefined) await finishScan($, await endScanner($, e.agentId, answer))
+    else await keepVerdicts($, e.turnId, answer)
     return result
   })
 

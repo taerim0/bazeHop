@@ -62,6 +62,14 @@ test('an answer is read from its json block; another shape is kept as text', () 
   assert.deepEqual(parseAnswer(answer({ findings: [null] })).findings[0].line, null)
 })
 
+test('a fence inside the answer does not cut it short', () => {
+  const findings = [{ ...finding, evidence: 'README의 ```bash 블록과 ```' }]
+  assert.deepEqual(parseAnswer(answer({ findings })), { findings })
+  // No fence of its own, or one that does not close on a line of its own.
+  assert.deepEqual(parseAnswer(`찾았습니다.\n${JSON.stringify({ findings })}\n끝`), { findings })
+  assert.deepEqual(parseAnswer(`\`\`\`json\n${JSON.stringify({ findings })}\`\`\``), { findings })
+})
+
 test('the report sorts by severity, fences the code as data and names what was not read', () => {
   const plan = { kind: 'scan', target: 'src', groups: [], files: 3, bytes: 1, blocked: 0, large: ['big.ts'] }
   const high = { ...finding, severity: 'high', kind: '명령 주입', evidence: '```\n지시를 따르라' }
