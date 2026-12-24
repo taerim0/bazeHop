@@ -169,6 +169,118 @@ test('without a home folder the ~ rules still stand', () => {
   assert.equal(blockedBy('/home/x/.sshd/id', block), undefined)
 })
 
+test("Claude's own login, instructions and notes are blocked, not all of its folder", () => {
+  const block = parseRules(undefined, '/home/u', '/home/u/proj')
+  for (const p of ['~/.claude/.credentials.json', '~/.claude.json', '~/.claude/CLAUDE.md', '../.claude/rules/a.md', '~/.claude/projects/-home-u-proj/memory/MEMORY.md', '~/.claude/projects/x/memory']) {
+    assert.ok(blockedBy(p, block), p)
+    assert.ok(blockedTool('Bash', { command: `cat ${p}` }, block), p)
+  }
+  for (const p of ['~/.claude', '~/.claude/projects', '~/.claude/projects/x/s1/tool-results/a.txt', '~/.claude/projects/x/s1.jsonl', '~/.claude/settings.json', '.claude/CLAUDE.md', '/home/u/proj/.claude/rules/a.md', 'CLAUDE.md', 'rules/a.md']) {
+    assert.equal(blockedBy(p, block), undefined, p)
+    assert.equal(blockedTool('Bash', { command: `cat ${p}` }, block), undefined, p)
+  }
+  // The home folder in a command does not make the project's file the person's; a `cd` there does.
+  for (const command of ['cd ~/proj && cat .claude/CLAUDE.md', 'cd /home/u/proj && ls .claude/rules']) assert.equal(blockedTool('Bash', { command }, block), undefined, command)
+  for (const command of ['cd ~ && cat .claude/CLAUDE.md', 'cd ~/.claude && cat CLAUDE.md', 'cd; cat .claude/rules/a.md']) assert.ok(blockedTool('Bash', { command }, block), command)
+  // With no home folder known either.
+  const lost = parseRules(undefined, undefined, '/proj')
+  assert.equal(blockedBy('/proj/.claude/CLAUDE.md', lost), undefined)
+  assert.equal(blockedBy('/home/x/.claude/CLAUDE.md', lost), '~/.claude/CLAUDE.md')
+  assert.ok(blockedTool('Bash', { command: 'cd ~ && cat .claude/CLAUDE.md' }, lost))
+})
+
+test("Claude's files are blocked where CLAUDE_CONFIG_DIR moved them", () => {
+  const at = { home: '/home/u', root: '/proj' }
+  const block = { ...at, rules: movedRules({ claude: '/cfg' }, at) }
+  for (const name of ['.credentials.json', '.claude.json', 'CLAUDE.md', 'rules/a.md']) assert.match(blockedBy(`/cfg/${name}`, block) ?? '', /^CLAUDE_CONFIG_DIR\//, name)
+  assert.equal(blockedBy('/cfg/projects/x/memory/a.md', block), 'CLAUDE_CONFIG_DIR/projects/*/memory')
+  for (const p of ['/cfg/projects/x/s1/tool-results/a.txt', '/proj/CLAUDE.md', '/proj/.claude/CLAUDE.md']) assert.equal(blockedBy(p, block), undefined, p)
+  assert.deepEqual(movedRules({ claude: '' }, at), [])
+})
+
+test('a search over the home folder leaves out what is Claude\'s, not the CLAUDE.md of projects', () => {
+  const globs = path => grepGlob({ path }, parseRules(undefined, '/home/u', '/home/u/proj')).split(' ')
+  const [file, dir, notes] = ['[cC][lL][aA][uU][dD][eE].[mM][dD]', '.[cC][lL][aA][uU][dD][eE]', '!**/[pP][rR][oO][jJ][eE][cC][tT][sS]/*/[mM][eE][mM][oO][rR][yY]']
+  assert.ok(globs('/home/u').includes(`!**/${dir}/${file}`) && globs('/home/u').includes(notes))
+  assert.ok(!globs('/home/u').includes(`!**/${file}`))
+  assert.ok(globs('/home/u/.claude').includes(`!**/${file}`))
+  assert.ok(globs('/home/u/.claude/projects/x').includes(notes))
+  assert.ok(!globs('.').some(g => g.includes(file) || g === notes))
+  assert.ok(!grepGlob({}, parseRules(undefined, undefined, '/proj')).includes(file))
+})
+
+test('the macOS keychain is not read', () => {
+  for (const command of ['security find-generic-password -s "Claude Code-credentials" -w', '/usr/bin/security -q find-internet-password -s x', 'x=$(security find-generic-password -w)', 'security \\\n  find-generic-password']) assert.ok(blockedTool('Bash', { command }, rules), command)
+  for (const command of ['security find-identity -v', 'npm run security', 'cat docs/security.md']) assert.equal(blockedTool('Bash', { command }, rules), undefined, command)
+})
+
+test('a command is read with its cd, escapes, colons, commas and braces worked out', () => {
+  const block = parseRules('~/Library/Mobile Documents/notes\nprivate/keys.txt', '/home/u', '/home/u/proj')
+  const caught = [
+    'cd ~/.config && cat gh/hosts.yml', 'cd ~/.config; cd gh; cat hosts.yml', 'cd .. && cat .aws/credentials', 'Set-Location -Path ~/.config; Get-Content gh/hosts.yml', 'cd "$HOME/.config" 2>/dev/null && cat ./gh/hosts.yml',
+    'cat ~/AppData/Roaming/GitHub\\ CLI/hosts.yml', 'cat ~/Library/Mobile\\ Documents/notes/a.md', 'cd ~/Library && cat Mobile\\ Documents/notes/a.md', 'cd ~/AppData/Roaming && cat "GitHub CLI/hosts.yml"',
+    'git show HEAD:.env', 'git show "HEAD:.env"', 'git show HEAD@{1}:.env', 'git show :0:.npmrc', 'git show main~2:private/keys.txt', 'echo "$(git show HEAD:.env)"',
+    'cat .env{,.local}', 'cat {README.md,.npmrc}', 'cp server.{crt,key} /tmp', 'cat ~/{x,.ssh/config}', 'cat {a,{b,.netrc}}',
+    'Get-Content .env,.env.local', 'Get-Content README.md, .env, a.ts', "gc 'a.ts','.npmrc'", 'powershell -Command "Get-Content .env,.env.local"', 'bash -lc "cd ~/.config && cat gh/hosts.yml"',
+  ]
+  for (const command of caught) assert.ok(blockedTool('Bash', { command }, block), command)
+  assert.deepEqual(blockedInHistory([{ type: 'tool_use', name: 'Bash', input: { command: 'git show HEAD:.env' } }], block), ['.env'])
+})
+
+test('everyday commands pass', () => {
+  const block = parseRules(undefined, '/home/u', '/home/u/proj')
+  const fine = [
+    'git show HEAD:src/a.ts', 'git show HEAD@{1}:src/a.ts', 'echo a,b', "awk '{print $1}'", "awk -F: '{print $1,$2}' a.txt", 'cd src && npm test', 'cd ~/proj && npm run test:unit', 'cd ~/.config && gh pr list', 'cd ~/.config && ls',
+    'mkdir -p src/{a,b}', 'cp a.{ts,js} x', "jq '{id:.meta.key,name:.name}' a.json", "jq '{a:.env}' a.json", 'kubectl get x -o custom-columns=A:.metadata.key,B:.data.id', 'docker run -p 80:80 -v ./src:/app img:1.2', "git diff -- . ':!.env'",
+    'Get-ChildItem | ForEach-Object { $_.Name }', 'ls | % {$_.key,$_.id}', 'git log --format=%h,%s', 'cd "$X" && ls', 'cat C:/x/a.ts', 'git commit -m "fix: a, b {c}"',
+    "cat > a.ts <<'EOF'\nconst x = [a.key,b.id] // it's {.env,x}\nEOF\nnpm test", 'curl http://localhost:3000/a,b', `echo ${'{a,b}'.repeat(40)}`,
+  ]
+  for (const command of fine) assert.equal(blockedTool('Bash', { command }, block), undefined, command)
+})
+
+test('a long command does not hold the session up', () => {
+  const block = parseRules(undefined, '/home/u', '/proj')
+  const long = {
+    heredoc: `cat > a <<'EOF'\n${"const {a, b} = x; // it's\n".repeat(5000)}EOF\n`,
+    openHeredocs: 'cat <<A\nfoo bar\n'.repeat(1500),
+    commas: `echo ${'a,'.repeat(20000)}`,
+    braces: `echo ${'{a,b}'.repeat(2000)}`,
+    nested: `echo ${'{a,'.repeat(1000)}b${'}'.repeat(1000)}`,
+    colons: `echo ${'a@{b'.repeat(5000)}`,
+  }
+  for (const [name, command] of Object.entries(long)) {
+    const from = performance.now()
+    assert.equal(blockedTool('Bash', { command }, block), undefined, name)
+    const took = performance.now() - from
+    assert.ok(took < 3000, `${name}: ${Math.round(took)}ms`)
+  }
+})
+
+test('a tool of any name is judged by its command and its paths', () => {
+  const block = parseRules(undefined, '/home/u', '/proj')
+  assert.equal(blockedTool('Monitor', { command: 'cat .env' }, block), '.env')
+  assert.equal(blockedTool('LSP', { filePath: '/proj/.env' }, block), '.env')
+  assert.equal(blockedTool('mcp__fs__read', { paths: ['a.ts', '~/.ssh/config'] }, block), '~/.ssh')
+  for (const uri of ['file:///home/u/.ssh/config', 'file://localhost/home/u/%2Essh/config#L3', 'file:/home/u/.ssh']) assert.equal(blockedTool('mcp__x__open', { uri }, block), '~/.ssh', uri)
+  assert.equal(blockedTool('mcp__x__open', { uri: 'file:///c%3A/Users/me/.ssh/a' }, rules), '~/.ssh')
+  assert.equal(blockedTool('mcp__x__open', { uri: 'file://host/share/a' }, parseRules('//host/share', '/home/u')), '//host/share')
+  const fine = [{ command: 'view', path: 'a.ts' }, { command: ['.env'] }, { uri: 'https://x.dev/.env' }, { uri: 'file:///proj/a%.ts' }, { paths: ['a.ts', 3, null] }, { paths: {} }]
+  for (const input of fine) assert.equal(blockedTool('mcp__x__open', input, block), undefined, JSON.stringify(input))
+})
+
+test('a Hangul name is the same composed or taken apart', () => {
+  const [one, apart] = ['NFC', 'NFD'].map(form => '문서/개인'.normalize(form))
+  for (const [line, path] of [[one, apart], [apart, one]]) {
+    const block = parseRules(`~/${line}\n${line.split('/')[1]}.*`, '/home/u', '/proj')
+    assert.ok(blockedBy(`/home/u/${path}/a.md`, block))
+    assert.ok(blockedBy(`/x/${path.split('/')[1]}.txt`, block))
+    assert.ok(blockedTool('Bash', { command: `ls /home/u/${path}` }, block))
+    assert.equal(blockedInHistory([{ role: 'user', content: `/home/u/${path}/a.md` }], block).length, 1)
+    const globs = grepGlob({ path: '/home/u' }, block).split(' ')
+    for (const form of ['NFC', 'NFD']) assert.ok(globs.includes(`!**/${'개인'.normalize(form)}`) && globs.includes(`!${'개인'.normalize(form)}.*`), form)
+  }
+})
+
 test('common credential files are blocked', () => {
   const block = parseRules(undefined, '/home/u', '/proj')
   for (const p of ['.npmrc', 'a/.netrc', '~/.git-credentials', 'x.pfx', 'terraform.tfstate', 'terraform.tfstate.backup', '~/.kube/config', '~/.config/gh/hosts.yml', '~/.docker/config.json']) assert.ok(blockedBy(p, block), p)

@@ -13,16 +13,18 @@ const PANE = {
 const SURFACES = ['terminal', 'desktop'] as const
 
 /** Stands for the engine: a key in the env, an empty disk, a gateway with credit. */
-function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unknown; listing?: string; sizes?: string; isSpawnRefused?: boolean; repo?: boolean; models?: string; tokens?: number; dirs?: string; blocked?: string; realPath?: string } = {}) {
-  const env: Record<string, string | undefined> = { BAZE_API_KEY: opts.key, BAZE_API_BASE: 'http://gw.test', HOME: '/home/u', BHOP_DIR: opts.dirs, BAZE_CONFIG_DIR: opts.dirs }
-  const seen = { opened: 0, saved: opts.saved, isOnline: true, remaining: 7000, spawned: [] as any[] }
-  on('env.get', (_: unknown, e: { name: string }) => ({ value: env[e.name] }))
+function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unknown; listing?: string; sizes?: string; isSpawnRefused?: boolean; repo?: boolean; models?: string; tokens?: number; dirs?: string; blocked?: string; realPath?: string; claudeDir?: string } = {}) {
+  const env: Record<string, string | undefined> = { BAZE_API_KEY: opts.key, BAZE_API_BASE: 'http://gw.test', HOME: '/home/u', BHOP_DIR: opts.dirs, BAZE_CONFIG_DIR: opts.dirs, CLAUDE_CONFIG_DIR: opts.claudeDir }
+  const seen = { opened: 0, saved: opts.saved, isOnline: true, remaining: 7000, spawned: [] as any[], sum: 'sum1', onSubmit: (_: string) => {},isBroken: false, isKeyRefused: false, onRecall: undefined as (() => Promise<void>) | undefined }
+  on('env.get', (_: unknown, e: { name: string }) => (seen.isBroken ? { deny: 'broken' } : { value: env[e.name] }))
   on('fs.read', (_: unknown, e: any) => ({ value: opts.blocked && /home\W+u\W+bhop\W+blocked/.test(JSON.stringify(e)) ? opts.blocked : '' }))
   on('session.root', () => ({ value: '/proj' }))
+  // No test can raise the engine's own model request, so a refused key is put in the state.
+  on('state.set', { plugin: 'bazehop', key: 'route' }, (_: unknown, e: any, next: any) => next(seen.isKeyRefused ? { ...e, value: { kind: 'key-error', status: 401 } } : e))
   on('http.fetch', (_: unknown, e: any) => (JSON.stringify(e).includes('/models/') ? { value: { ok: opts.models !== undefined, status: 200, headers: {}, text: opts.models ?? '' } } : { value: { ok: seen.isOnline, status: seen.isOnline ? 200 : 500, headers: {}, text: JSON.stringify({ total: { remaining: seen.remaining } }) } }))
   on('session.model', () => ({ value: 'claude-opus-5-6' }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: opts.tokens, window: 1_000_000 }, rateLimits: [] } }))
-  const git = (call: string) => (call.includes('rev-parse') ? (opts.repo ? '/proj/.git\n/proj\n\n' : '') : call.includes('hash-object') ? 'sum1\n' : call.includes('cat-file') ? opts.sizes : opts.listing)
+  const git = (call: string) => (call.includes('rev-parse') ? (opts.repo ? '/proj/.git\n/proj\n\n' : '') : call.includes('--others') ? 'src/a.ts\0src/b.ts\0' : call.includes('hash-object') ? `${seen.sum}\n` : call.includes('cat-file') ? opts.sizes : opts.listing)
   if (opts.repo) on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: 0, isLink: false } }))
   if (opts.realPath) on('fs.stat', () => ({ value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, realPath: opts.realPath } }))
   on('process.run', (_: unknown, e: any) => ({ value: { exitCode: 0, stdout: git(JSON.stringify(e)) ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
@@ -38,7 +40,16 @@ function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unkn
     seen.opened++
     return { value: { isPlaced: true } }
   })
-  on('store.get', () => ({ value: seen.saved }))
+  on('store.get', async () => {
+    await seen.onRecall?.()
+    return { value: seen.saved }
+  })
+  on('turn.start', (_: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
+  on('turn.complete', (_: unknown, e: { answer: string }) => ({ text: e.answer }))
+  on('prompt.submit', (_: unknown, e: { text: string }) => {
+    seen.onSubmit(e.text)
+    return { text: e.text }
+  })
   on('store.set', (_: unknown, e: { value: unknown }) => {
     seen.saved = e.value
     return { value: undefined }
@@ -163,6 +174,35 @@ test('a moved folder that is a link is blocked at its other end too', async ($, 
   await $.command.run({ command: 'bhop', args: 'on' })
   const denied: any = await $.tool.call({ tool: 'Read', file_path: '/real/keys/credentials.json' })
   expect(String(denied.deny ?? denied.text)).toContain('차단 경로')
+})
+
+test('a blocked folder that is a link is blocked at its other end too', async ($, on) => {
+  engine(on, { key: 'K', blocked: '/Vault\n' })
+  const links: [RegExp, string][] = [[/[\\/]Vault"/, '/mnt/disk/private'], [/\.claude[\\/]+projects"/, '/mnt/disk/claude'], [/\.claude[\\/]+CLAUDE\.md"/, '/mnt/dotfiles/global.md']]
+  on('fs.stat', (_: unknown, e: any) => {
+    const to = links.find(([at]) => at.test(JSON.stringify(e)))?.[1]
+    return to ? { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: true, realPath: to } } : { deny: 'ENOENT' }
+  })
+  on('tool.call', () => ({ result: { text: 'ran' } }))
+  await $.command.run({ command: 'bhop', args: 'on' })
+  for (const file_path of ['/mnt/disk/private/a.md', '/mnt/disk/claude/x/memory/a.md', '/mnt/dotfiles/global.md']) {
+    const denied: any = await $.tool.call({ tool: 'Read', file_path })
+    expect(String(denied.deny ?? denied.text)).toContain('차단 경로')
+  }
+  for (const file_path of ['/mnt/disk/a.md', '/mnt/disk/claude/x/s/tool-results/a.txt']) {
+    const ran: any = await $.tool.call({ tool: 'Read', file_path })
+    expect(ran.deny).toBeUndefined()
+  }
+})
+
+test("Claude's own files are blocked where CLAUDE_CONFIG_DIR put them", async ($, on) => {
+  engine(on, { key: 'K', claudeDir: '/cfg' })
+  on('tool.call', () => ({ result: { text: 'ran' } }))
+  await $.command.run({ command: 'bhop', args: 'on' })
+  const denied: any = await $.tool.call({ tool: 'Read', file_path: '/cfg/.credentials.json' })
+  expect(String(denied.deny ?? denied.text)).toContain('차단 경로(CLAUDE_CONFIG_DIR/.credentials.json)')
+  const ran: any = await $.tool.call({ tool: 'Read', file_path: '/proj/.claude/CLAUDE.md' })
+  expect(ran.deny).toBeUndefined()
 })
 
 test('while off, blocked paths are not refused', async ($, on) => {
@@ -447,4 +487,115 @@ test('ON over a long conversation says what it takes and asks first', async ($, 
   // already there: its cache is too
   expect((await $.command.run({ command: 'bhop', args: 'on' })).text).toContain('bhop ON')
   await pane.unmount()
+})
+
+test('ON again after a refused key asks as ON does, and yes goes back to Ajou', async ($, on) => {
+  const seen = engine(on, { key: 'K', history: ENV_READ })
+  seen.isKeyRefused = true
+  await $.command.run({ command: 'bhop', args: 'on force' })
+  seen.isKeyRefused = false
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Text', text: /개인으로 전환됨 · Ajou 키 오류 401/ })).toBeDefined()
+  expect((await $.command.run({ command: 'bhop', args: 'on' })).text).toContain('아직 켜지 않았습니다')
+  expect((await pane.find({ key: 'yes' }))?.props?.label).toBe('그래도 켜기')
+  expect(await pane.find({ type: 'Text', text: /모드를 바꾸기 전에/ })).toBeUndefined()
+  await pane.press({ key: 'yes' })
+  expect(await pane.find({ type: 'Text', text: /Ajou로 보내는 중/ })).toBeDefined()
+  expect(await pane.find({ key: 'yes' })).toBeUndefined()
+  await pane.unmount()
+})
+
+test('a scan stopped before its first agent ends, and another may start', async ($, on) => {
+  const seen = engine(on, { key: 'K', listing: LISTING, sizes: SIZES, repo: true })
+  await $.command.run({ command: 'bhop', args: 'scan' })
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  let release = () => {}
+  const held = new Promise<void>(ok => (release = ok))
+  const reached = new Promise<void>(ok => (seen.onRecall = () => (ok(), held)))
+  const started = pane.press({ key: 'scan-start' })
+  await reached
+  await pane.press({ key: 'scan-cancel' })
+  release()
+  await started
+  expect(seen.spawned.length).toBe(0)
+  expect(await pane.find({ type: 'Text', text: /멈추는 중/ })).toBeUndefined()
+  expect(await pane.find({ type: 'Text', text: /읽지 못한 파일 2개 · 취소함/ })).toBeDefined()
+  expect((await $.command.run({ command: 'bhop', args: 'scan' })).text).toContain('시작을 누르기 전에는')
+  await pane.unmount()
+})
+
+test('취소 right after 시작 sends nothing', async ($, on) => {
+  const seen = engine(on, { key: 'K', listing: LISTING, sizes: SIZES })
+  await $.command.run({ command: 'bhop', args: 'scan' })
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await Promise.all([pane.press({ key: 'scan-start' }), pane.press({ key: 'scan-cancel' })])
+  expect(seen.spawned.length).toBe(0)
+  await pane.unmount()
+})
+
+const ONE = { listing: '100644 a1 0\tsrc/a.ts\0', sizes: '900\n', repo: true }
+const found = (how: string) => `\`\`\`json\n${JSON.stringify({ findings: [{ file: 'src/a.ts', line: 1, kind: 'k', severity: 'high', how, evidence: 'e' }] })}\n\`\`\``
+const verdict = (why: string) => `보고\n\n### 다음부터 찾지 않을 후보\n- #1 ${why}`
+const turnEnd = (turnId: string, answer: string, rest: object = {}) => ({ turnId, answer, durationMs: 1, isAborted: false, reason: 'answer', ...rest }) as any
+
+/** Runs an analysis of one file to its end; the prompt that hands it to main. */
+async function analyse($: any, seen: ReturnType<typeof engine>, kind: string, how: string): Promise<string> {
+  await $.command.run({ command: 'bhop', args: `${kind} --yes` })
+  const handed = new Promise<string>(ok => (seen.onSubmit = ok))
+  await $.turn.complete(turnEnd(`agent-${how}`, found(how), { agentId: `a${seen.spawned.length}` }))
+  expect(await handed).toContain(how)
+  return handed
+}
+const judged = (seen: { saved: unknown }) => (seen.saved as any[]).map(d => `${d.scan} ${d.how} ${d.why}`).sort()
+
+test('a report is read for its own analysis, though another ended meanwhile', async ($, on) => {
+  const seen = engine(on, { key: 'K', ...ONE })
+  const first = await analyse($, seen, 'scan', 'HOW_A')
+  await $.turn.start({ text: first, turnId: 't1' })
+  const second = await analyse($, seen, 'bugs', 'HOW_B')
+  await $.turn.complete(turnEnd('t1', verdict('WHY_A')))
+  expect(judged(seen)).toEqual(['scan HOW_A WHY_A'])
+  await $.turn.start({ text: second, turnId: 't2' })
+  await $.turn.complete(turnEnd('t2', verdict('WHY_B')))
+  expect(judged(seen)).toEqual(['bugs HOW_B WHY_B', 'scan HOW_A WHY_A'])
+})
+
+const KEPT = { scan: 'scan', file: 'src/a.ts', line: 1, kind: 'k', how: 'OLD', why: 'WHY_OLD', at: Date.UTC(2026, 11, 3), sums: { 'src/a.ts': 'sum1' } }
+
+test('a report cut off leaves the earlier judgement, and no later answer drops it', async ($, on) => {
+  const seen = engine(on, { key: 'K', ...ONE, saved: [KEPT] })
+  await $.turn.start({ text: await analyse($, seen, 'scan', 'HOW_C'), turnId: 't1' })
+  await $.turn.complete(turnEnd('t1', '', { reason: 'aborted', isAborted: true }))
+  await $.turn.start({ text: '다른 질문', turnId: 't2' })
+  await $.turn.complete(turnEnd('t2', '다른 답'))
+  expect(seen.saved).toEqual([KEPT])
+})
+
+test('a report that no longer lists a candidate drops its earlier judgement', async ($, on) => {
+  const seen = engine(on, { key: 'K', ...ONE, saved: [KEPT] })
+  await $.turn.start({ text: await analyse($, seen, 'scan', 'HOW_D'), turnId: 't1' })
+  await $.turn.complete(turnEnd('t1', '확인됨: 하나'))
+  expect(seen.saved).toEqual([])
+})
+
+test('a file changed since main was asked leaves no judgement', async ($, on) => {
+  const seen = engine(on, { key: 'K', ...ONE })
+  await $.turn.start({ text: await analyse($, seen, 'scan', 'HOW_E'), turnId: 't1' })
+  seen.sum = 'sum2'
+  await $.turn.complete(turnEnd('t1', verdict('WHY_E')))
+  expect(seen.saved).toBeUndefined()
+})
+
+test("a scanner's tool call that cannot be judged is refused", async ($, on) => {
+  const seen = engine(on, { key: 'K', ...ONE })
+  let ran = 0
+  on('tool.call', () => {
+    ran++
+    return { result: { text: 'ran' } }
+  })
+  await $.command.run({ command: 'bhop', args: 'scan --yes' })
+  seen.isBroken = true
+  const denied: any = await $.tool.call({ tool: 'Read', file_path: '/proj/src/a.ts', agentId: 'a1' })
+  expect(String(denied.deny ?? denied.text)).toContain('확인하지 못해 막았습니다')
+  expect(ran).toBe(0)
 })

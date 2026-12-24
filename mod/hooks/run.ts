@@ -4,7 +4,7 @@ import { gatewayBody } from './gateway'
 import { blockedBy, type Block, fromRoot, isInside, outsideRoot, unopened } from './guard'
 import { type Cred, connectors, type $, FALLBACK, loadBlock, loadCred, LOGIN, realPath, whyBlocked } from './io'
 import { askVerdicts, type Dismissed, priorOf, toldBefore } from './memory'
-import { forget, inRepo, markAsked, noteAsked, recall, type Repo, repoOf } from './recall'
+import { type Asked, awaitTurn, forget, forgetAsked, inRepo, noteAsked, recall, type Repo, repoOf } from './recall'
 import {
   AT_ONCE,
   candidates,
@@ -281,13 +281,14 @@ const knownIn = (files: readonly string[], repo: Repo | undefined, prior: readon
 
 /** Starts the planned scan; the run, if it is over already. */
 export async function startScan($: $): Promise<Run | undefined> {
+  // Before the plan is taken: until `run` is set, `stopScan` stops nothing but the plan.
+  const root = await $.session.root()
   const p = planned
   planned = undefined
   if (!p || run) {
     if (!run) await update($, scan, () => null)
     return undefined
   }
-  const root = await $.session.root()
   const { plan, repo, isFresh } = p
   const r: Run = { plan, root, repo, prior: [], isFresh, next: 0, starting: 0, live: new Map(), early: new Map(), results: [], opened: new Map(), unread: [], done: 0, stopped: null, problem: null }
   run = r
@@ -296,7 +297,17 @@ export async function startScan($: $): Promise<Run | undefined> {
   r.prior = await recall($, repo, plan.kind)
   await update($, scan, () => viewOf(plan, 'run', r))
   const ended = await Promise.all(Array.from({ length: Math.min(AT_ONCE, plan.groups.length) }, () => launch($, r)))
-  return ended.find(over => over !== undefined)
+  // Stopped before its first agent, it has none whose end would end it.
+  return ended.find(over => over !== undefined) ?? endIfOver($, r)
+}
+
+/** Ends the run where no agent is at work and none is to start; the run, if this ended it. */
+async function endIfOver($: $, r: Run): Promise<Run | undefined> {
+  if (run !== r || r.live.size || r.starting || (r.stopped === null && r.next < r.plan.groups.length)) return undefined
+  run = undefined
+  r.unread.push(...r.plan.groups.slice(r.next).flat())
+  await update($, scan, () => viewOf(r.plan, 'done', r))
+  return r
 }
 
 /** Starts the next group's agent, if the run still goes; the run, if that ended it. */
@@ -334,29 +345,30 @@ async function settle($: $, r: Run, group: string[], id: string | undefined, ans
   r.done++
   const ended = await launch($, r)
   if (run !== r) return ended
-  const isOver = !r.live.size && !r.starting && (r.stopped !== null || r.next >= r.plan.groups.length)
-  if (!isOver) {
-    await update($, scan, () => viewOf(r.plan, 'run', r))
-    return undefined
-  }
-  run = undefined
-  r.unread.push(...r.plan.groups.slice(r.next).flat())
-  await update($, scan, () => viewOf(r.plan, 'done', r))
-  return r
+  const over = await endIfOver($, r)
+  if (!over && run === r) await update($, scan, () => viewOf(r.plan, 'run', r))
+  return over
 }
 
 /** Says how a run ended and gives main what it found. */
 export async function handOver($: $, r: Run): Promise<void> {
   const outcome: ScanOutcome = { plan: r.plan, results: r.results, unread: r.unread }
   const found = ranked(outcome)
+  let asked: Asked | undefined
   if (r.repo && found.length) {
-    const files = await noteAsked($, r.repo, r.plan.kind, found, r.prior)
-    if (files) outcome.ending = askVerdicts(KINDS[r.plan.kind].most)
-    if (files && !r.isFresh) outcome.before = files.map((file, i) => (file ? priorOf(r.prior, file, found[i]!.line)?.why : undefined))
+    asked = await noteAsked($, r.repo, r.plan.kind, found, r.prior)
+    if (asked) outcome.ending = askVerdicts(KINDS[r.plan.kind].most)
+    if (asked && !r.isFresh) outcome.before = asked.found.map(({ file }, i) => (file ? priorOf(r.prior, file, found[i]!.line)?.why : undefined))
   }
   $.ui.toast(`bhop: ${doneText(viewOf(r.plan, 'done', r))}`)
+  if (!candidates(outcome) && !hasMap(outcome)) return
+  const text = reportPrompt(outcome)
+  if (asked) awaitTurn(asked, text)
   // Resolves only once its turn starts, so it is not awaited here.
-  if (candidates(outcome) || hasMap(outcome)) void $.prompt.submit({ text: reportPrompt(outcome) }).then(markAsked).catch(() => $.ui.toast(`bhop: ${KINDS[r.plan.kind].label} 결과를 메인 대화에 넘기지 못했습니다. 다시 실행해 주십시오.`))
+  void $.prompt.submit({ text }).catch(() => {
+    if (asked) forgetAsked(asked)
+    $.ui.toast(`bhop: ${KINDS[r.plan.kind].label} 결과를 메인 대화에 넘기지 못했습니다. 다시 실행해 주십시오.`)
+  })
 }
 
 /** Stops a run: its agents' next requests are refused, so they end at once. */
