@@ -28,6 +28,8 @@ export type ScanView = {
   groups: number
   blocked: number
   large: number
+  /** Source files git does not track yet; none in a view kept from before 0.12.2. */
+  added?: number
   /** Candidates main judged false before, which the agents are told not to repeat. */
   known: number
   low: number

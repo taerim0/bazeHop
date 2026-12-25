@@ -182,6 +182,15 @@ test('a path is judged by where it leads, however it is spelled', () => {
   }
 })
 
+test('an env file made as an example is no secret, and a real one beside it still is', () => {
+  for (const p of ['.env.example', 'a/.env.sample', '.env.local.template', '.ENV.dist']) assert.equal(blockedBy(`/repo/${p}`, rules), undefined, p)
+  for (const p of ['.env', '.env.local', '.env.example.local', '.env.example.bak', '.env.examples']) assert.ok(blockedBy(`/repo/${p}`, rules), p)
+  assert.equal(blockedTool('Bash', { command: 'cat .env.example' }, rules), undefined)
+  for (const command of ['cp .env.example .env', 'cat .env.local .env.example', 'Get-Content .env.local,.env.example', 'cat .env.{local,example}', 'cat .env.*']) {
+    assert.ok(blockedTool('Bash', { command }, rules), command)
+  }
+})
+
 test('the key and the rules are blocked where the environment moved them', () => {
   const at = { home: 'C:/Users/me', root: 'D:/proj' }
   const block = { ...parseRules('', at.home, at.root), ...at }

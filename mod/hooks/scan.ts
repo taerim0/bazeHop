@@ -20,6 +20,8 @@ export type ScanPlan = {
   blocked: number
   /** Source files left out for their size. */
   large: string[]
+  /** Source files git does not track yet, so left out. */
+  added?: number
   /** With `--changed`: what the files changed since. */
   since?: string
 }
@@ -69,9 +71,9 @@ export function withSizes(files: readonly Tracked[], out: string): ScanFile[] {
 }
 
 /** What `/bhop scan` and its kin were given. */
-export type ScanArgs = { target: string; isSure: boolean; since?: string; isFresh?: boolean }
+export type ScanArgs = { target: string; isSure: boolean; since?: string; isFresh?: boolean; unknown?: string }
 
-/** Reads `[경로] [--yes] [--fresh] [--changed[=기준]]`; `since` is '' where no base is named. */
+/** Reads `[경로] [--yes] [--fresh] [--changed[=기준]]`; `since` is '' where no base is named, `unknown` an option there is none of. */
 export function parseArgs(args: string): ScanArgs {
   let isSure = false
   let isFresh = false
@@ -82,8 +84,16 @@ export function parseArgs(args: string): ScanArgs {
     else since = base ?? ''
     return gap
   })
-  return { target: rest.trim().replace(/^(["'])(.*)\1$/, '$2') || '.', isSure, since, ...(isFresh ? { isFresh } : {}) }
+  const target = rest.trim()
+  const quoted = /^(["'])(.*)\1$/.exec(target)?.[2]
+  // A phone or macOS makes a dash of `--`.
+  const unknown = quoted === undefined ? /(?:^|\s)((?:--|[–—])\S+)/.exec(target)?.[1] : undefined
+  return { target: (quoted ?? target) || '.', isSure, since, ...(isFresh ? { isFresh } : {}), ...(unknown ? { unknown } : {}) }
 }
+
+/** What to say of an option there is none of. */
+export const unknownText = (option: string): string =>
+  `bhop: ${oneLine(option)}은(는) 없는 옵션입니다. --changed, --changed=기준, --fresh, --yes를 쓸 수 있습니다.`
 
 /** Whether `ref` may be handed to git as a commit: a plain name, never an option. */
 export const isRef = (ref: string): boolean => /^[\w@][\w./@~^-]*$/.test(ref) && !ref.includes('..')
@@ -98,8 +108,9 @@ export function onlyChanged(tracked: readonly ScanFile[], out: string, at: strin
  * The plan for `files`: source only, split by file and not by kind of
  * vulnerability, so each file is read once. Neighbours stay together. `docs`
  * takes the documents, or the source for its comments where there are none.
+ * `added` are the files git does not track yet: only counted.
  */
-export function planScan(target: string, files: readonly ScanFile[], isBlocked: (path: string) => boolean, kind: ScanKind = 'scan'): ScanPlan {
+export function planScan(target: string, files: readonly ScanFile[], isBlocked: (path: string) => boolean, kind: ScanKind = 'scan', added: readonly string[] = []): ScanPlan {
   const plan: ScanPlan = { kind, target, groups: [], files: 0, bytes: 0, blocked: 0, large: [] }
   const isSource = (p: string) => SOURCE.test(p) || NAMED.test(p)
   const isDoc = (p: string) => DOC.test(p)
@@ -128,7 +139,17 @@ export function planScan(target: string, files: readonly ScanFile[], isBlocked: 
     plan.bytes += f.bytes
   }
   if (group.length) plan.groups.push(group)
+  const left = added.filter(p => isWanted(p) && !GENERATED.test(p) && !isBlocked(p)).length
+  if (left) plan.added = left
   return plan
+}
+
+/** Why a plan holds no file; `tracked` is how many git named. */
+export function whyEmpty(plan: ScanPlan, tracked: number): string {
+  const added = plan.added ? ` 아직 git에 추가하지 않은 새 파일이 ${plan.added}개 있습니다. git add를 한 뒤 다시 실행해 주십시오.` : ''
+  if (!tracked) return `git이 추적하는 파일이 없습니다.${added || ' 파일을 만들었다면 git add를 해 주십시오.'}`
+  const left = [plan.blocked ? `차단 경로 ${plan.blocked}개` : '', plan.large.length ? `너무 큰 파일 ${plan.large.length}개` : ''].filter(Boolean).join(', ')
+  return `분석할 수 있는 파일이 없습니다. 지원하지 않는 형식이거나 빈 파일, 생성된 파일입니다.${left ? ` (제외: ${left})` : ''}${added}`
 }
 
 /**
@@ -448,12 +469,26 @@ export type ScanOutcome = {
 
 const RANK: Record<string, number> = { high: 0, medium: 1, low: 2 }
 
-/** All findings, the gravest first: a candidate's number is its place here. */
-export const ranked = (o: Pick<ScanOutcome, 'results'>): Finding[] =>
-  o.results.flatMap(r => r.findings).sort((a, b) => (RANK[a.severity] ?? 3) - (RANK[b.severity] ?? 3))
+/**
+ * All findings, the gravest first: a candidate's number is its place here. What
+ * two agents found at one line is one; an agent's own two there stay two.
+ */
+export function ranked(o: Pick<ScanOutcome, 'results'>): Finding[] {
+  const finder = new Map<string, GroupResult>()
+  return o.results
+    .flatMap(r => r.findings.map(f => ({ r, f })))
+    .sort((a, b) => (RANK[a.f.severity] ?? 3) - (RANK[b.f.severity] ?? 3))
+    .filter(({ r, f }) => {
+      if (f.line === null) return true
+      const key = JSON.stringify([f.file, f.line, f.kind.trim().toLowerCase()])
+      if (!finder.has(key)) finder.set(key, r)
+      return finder.get(key) === r
+    })
+    .map(({ f }) => f)
+}
 
 /** How many things main has to look at. */
-export const candidates = (o: ScanOutcome): number => o.results.reduce((n, r) => n + r.findings.length + (r.raw ? 1 : 0), 0)
+export const candidates = (o: ScanOutcome): number => ranked(o).length + o.results.filter(r => r.raw).length
 
 /** Whether main needs the file map: `map` is one, and to `refactor` it says what lies between groups, which no agent saw. */
 export const hasMap = (o: ScanOutcome): boolean =>

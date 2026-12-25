@@ -43,7 +43,8 @@ Claude Code 2.1.334 이상, Node.js 20.10 이상, 본인 아주LLM 계정이 필
 3. **bazehop을 설치한다.**
    - 터미널: Claude Code에서 `/plugin install bazehop --marketplace taerim0/bazeHop`
    - 데스크톱 앱: 입력창 옆 + → Plugins → Add marketplace에 `taerim0/bazeHop` → Add plugin
-4. **켠다.** 새 세션에서 입력창 아래 `BHOP` 버튼을 눌러 패널에서 켜거나 `/bhop on`을 입력한다.
+4. **자동 업데이트를 켠다(권장).** 외부 플러그인은 자동 업데이트가 기본으로 꺼져 있어, 켜지 않으면 개인정보 유출을 막는 수정도 받지 못한다. Claude Code에서 `/plugin` → Marketplaces → bazehop → Enable auto-update를 고른다. 직접 올리려면 터미널에서 `claude plugin marketplace update bazehop`, `claude plugin update bazehop@bazehop`을 차례로 실행한다.
+5. **켠다.** 새 세션에서 입력창 아래 `BHOP` 버튼을 눌러 패널에서 켜거나 `/bhop on`을 입력한다.
 
 <img src="docs/images/button.png" width="216" alt="입력창 아래의 BHOP 버튼. 옆에 모델 이름이 있다.">
 
@@ -60,9 +61,9 @@ Claude Code 2.1.334 이상, Node.js 20.10 이상, 본인 아주LLM 계정이 필
 | 명령 | 하는 일 |
 |---|---|
 | `/bhop on`, `/bhop off` | 켜기, 끄기 |
-| `/bhop status` | 상태, 잔액, `baze.md` 적용 여부 |
+| `/bhop status` | 상태, 잔액, 모드, `baze.md` 적용 여부 |
 | `/bhop panel` | 패널 열기 |
-| `/bhop mode <이름>` | 모드 바꾸기 |
+| `/bhop mode [이름]` | 모드 보기, 바꾸기. `전부`, `알아서`처럼 화면의 이름으로도 된다 |
 | `/bhop model [이름]` | 서브에이전트 모델 보기, 바꾸기 |
 | `/bhop scan [경로]` | 취약점 분석 |
 | `/bhop refactor [경로]` | 구조 분석 (고칠 곳을 찾기만 한다) |
@@ -71,6 +72,7 @@ Claude Code 2.1.334 이상, Node.js 20.10 이상, 본인 아주LLM 계정이 필
 | `/bhop docs [경로]` | 문서 점검 |
 | `/bhop map [경로]` | 처음 보는 사람을 위한 코드 안내 |
 | `/bhop forget [경로]` | 아님으로 판정한 후보의 기억 지우기 |
+| `/bhop help` | 명령 목록 |
 
 분석 명령(`scan`부터 `map`까지)에는 `--changed`를 붙일 수 있다. [바뀐 파일만 보기](#바뀐-파일만-보기)를 본다. `--fresh`는 [지난 판정을 무시](#아님으로-판정한-후보)한다.
 
@@ -119,7 +121,7 @@ Claude Code는 한 계정에서 쓰던 대화를 다른 계정이 이어받는 �
 
 <img src="docs/images/scan.png" width="285" alt="취약점 분석 확인 상자. 파일 18개, 예상 9~38크레딧, 시작과 취소 버튼이 있다.">
 
-- `/bhop scan`은 프로젝트 전체, `/bhop scan src`는 그 폴더만 본다. git이 추적하는 소스 파일만 읽는다.
+- `/bhop scan`은 프로젝트 전체, `/bhop scan src`는 그 폴더만 본다. git이 추적하는 소스 파일만 읽고, 아직 `git add`하지 않은 새 파일이 있으면 몇 개인지 알려 준다.
 - 연 폴더가 git 저장소가 아니면 그 안의 저장소를 찾는다. 하나면 그것을 패널에 띄우고, 여럿이면 `/bhop scan <저장소 폴더>`로 고르게 한다.
 - 패널에 파일 수와 예상 크레딧이 뜬다. `시작`을 눌러야 보내며, 누르면 **bhop이 꺼져 있어도 그 코드는 Ajou로 간다.** 예상 크레딧은 추정이라 실제와 다를 수 있다.
 - 메인 대화의 확인은 지금 모드를 따른다. 「전부 Ajou」로 켜 둔 상태가 아니면 개인 한도를 쓴다.
