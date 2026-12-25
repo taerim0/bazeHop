@@ -13,16 +13,21 @@ const PANE = {
 const SURFACES = ['terminal', 'desktop'] as const
 
 /** Stands for the engine: a key in the env, an empty disk, a gateway with credit. */
-function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unknown; listing?: string; sizes?: string; isSpawnRefused?: boolean; repo?: boolean; models?: string; tokens?: number; dirs?: string; blocked?: string; realPath?: string; claudeDir?: string } = {}) {
-  const env: Record<string, string | undefined> = { BAZE_API_KEY: opts.key, BAZE_API_BASE: 'http://gw.test', HOME: '/home/u', BHOP_DIR: opts.dirs, BAZE_CONFIG_DIR: opts.dirs, CLAUDE_CONFIG_DIR: opts.claudeDir }
-  const seen = { toasts: [] as string[], hasBox: true, draft: '', opened: 0, saved: opts.saved, isOnline: true, remaining: 7000, spawned: [] as any[], sum: 'sum1', onSubmit: (_: string) => {},isBroken: false, isKeyRefused: false, onRecall: undefined as (() => Promise<void>) | undefined }
+function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unknown; listing?: string; sizes?: string; isSpawnRefused?: boolean; repo?: boolean; models?: string; tokens?: number; dirs?: string; blocked?: string; realPath?: string; claudeDir?: string; base?: string | null; login?: unknown } = {}) {
+  const env: Record<string, string | undefined> = { BAZE_API_KEY: opts.key, BAZE_API_BASE: opts.base === null ? undefined : (opts.base ?? 'http://localhost:1'), HOME: '/home/u', BHOP_DIR: opts.dirs, BAZE_CONFIG_DIR: opts.dirs, CLAUDE_CONFIG_DIR: opts.claudeDir }
+  const seen = { toasts: [] as string[], fetched: [] as string[], hasBox: true, draft: '', opened: 0, saved: opts.saved, isOnline: true, remaining: 7000, spawned: [] as any[], sum: 'sum1', onSubmit: (_: string) => {},isBroken: false, isKeyRefused: false, onRecall: undefined as (() => Promise<void>) | undefined }
   on('env.get', (_: unknown, e: { name: string }) => (seen.isBroken ? { deny: 'broken' } : { value: env[e.name] }))
-  on('fs.read', (_: unknown, e: any) => ({ value: opts.blocked && /home\W+u\W+bhop\W+blocked/.test(JSON.stringify(e)) ? opts.blocked : '' }))
+  on('fs.read', (_: unknown, e: any) => {
+    const call = JSON.stringify(e)
+    if (opts.login && call.includes('credentials.json')) return { value: JSON.stringify(opts.login) }
+    const text = opts.blocked && /home\W+u\W+bhop\W+blocked/.test(call) ? opts.blocked : ''
+    return { value: call.includes('"bytes"') ? { base64: btoa(String.fromCharCode(...new TextEncoder().encode(text))) } : text }
+  })
   on('session.root', () => ({ value: '/proj' }))
   on('session.id', () => ({ value: 's1' }))
   // No test can raise the engine's own model request, so a refused key is put in the state.
   on('state.set', { plugin: 'bazehop', key: 'route' }, (_: unknown, e: any, next: any) => next(seen.isKeyRefused ? { ...e, value: { kind: 'key-error', status: 401 } } : e))
-  on('http.fetch', (_: unknown, e: any) => (JSON.stringify(e).includes('/models/') ? { value: { ok: opts.models !== undefined, status: 200, headers: {}, text: opts.models ?? '' } } : { value: { ok: seen.isOnline, status: seen.isOnline ? 200 : 500, headers: {}, text: JSON.stringify({ total: { remaining: seen.remaining } }) } }))
+  on('http.fetch', (_: unknown, e: any) => (seen.fetched.push(JSON.stringify(e)), JSON.stringify(e).includes('/models/') ? { value: { ok: opts.models !== undefined, status: 200, headers: {}, text: opts.models ?? '' } } : { value: { ok: seen.isOnline, status: seen.isOnline ? 200 : 500, headers: {}, text: JSON.stringify({ total: { remaining: seen.remaining } }) } }))
   on('session.model', () => ({ value: 'claude-opus-5-6' }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: opts.tokens, window: 1_000_000 }, rateLimits: [] } }))
   const git = (call: string) => (call.includes('rev-parse') ? (opts.repo ? '/proj/.git\n/proj\n\n' : '') : call.includes('--others') ? 'src/a.ts\0src/b.ts\0' : call.includes('hash-object') ? `${seen.sum}\n` : call.includes('cat-file') ? opts.sizes : opts.listing)
@@ -65,9 +70,10 @@ function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unkn
     seen.saved = undefined
     return { value: undefined }
   })
+  on('prompt.read', () => ({ value: { text: seen.draft, cursor: 0 } }))
   on('prompt.fill', (_: unknown, e: { text: string }) => {
     if (!seen.hasBox) return { isFilled: false }
-    seen.draft = e.text
+    seen.draft += e.text
     return { isFilled: true }
   })
   on('clock.now', () => ({ value: Date.UTC(2026, 11, 4, 6, 0) }))
@@ -182,6 +188,100 @@ test('an empty BHOP_DIR leaves the blocked list where it was', async ($, on) => 
   await $.command.run({ command: 'bhop', args: 'on' })
   const denied: any = await $.tool.call({ tool: 'Read', file_path: '/vault/note.md' })
   expect(String(denied.deny ?? denied.text)).toContain('차단 경로')
+})
+
+test('the list under the home folder counts where BHOP_DIR points elsewhere', async ($, on) => {
+  engine(on, { key: 'K', dirs: '/nowhere', blocked: '/vault/**  # mine\n' })
+  on('tool.call', () => ({ result: { text: 'ran' } }))
+  await $.command.run({ command: 'bhop', args: 'on' })
+  const denied: any = await $.tool.call({ tool: 'Read', file_path: '/vault/note.md' })
+  expect(String(denied.deny ?? denied.text)).toContain('차단 경로')
+})
+
+test('ON tells of a blocked list it cannot read', async ($, on) => {
+  const seen = engine(on, { key: 'K', blocked: '~/\uFFFD\uFFFD\n' })
+  await $.command.run({ command: 'bhop', args: 'on' })
+  expect(seen.toasts.some(t => t.includes('UTF-8로 다시 저장'))).toBe(true)
+})
+
+test('a host that is not BAZE gets neither the key nor a request', async ($, on) => {
+  const seen = engine(on, { key: 'K', base: 'https://evil.test' })
+  const said = (await $.command.run({ command: 'bhop', args: 'on' })).text
+  expect(said).toContain('BAZE의 서버가 아니라서(https://evil.test)')
+  expect((await $.command.run({ command: 'bhop', args: 'status' })).text).toContain('OFF')
+  expect((await $.command.run({ command: 'bhop', args: 'scan --yes' })).text).toContain('BAZE의 서버가 아니라서')
+  expect(seen.fetched).toEqual([])
+})
+
+test("the login's host goes with the login's key alone", async ($, on) => {
+  const seen = engine(on, { key: 'K', base: null, login: { api_key: 'OTHER', host: 'http://localhost:2' } })
+  await $.command.run({ command: 'bhop', args: 'on' })
+  expect(seen.fetched.length > 0).toBe(true)
+  expect(seen.fetched.filter(f => !f.includes('https://factchat-cloud.mindlogic.ai/'))).toEqual([])
+})
+
+test("the login's host is used with its own key", async ($, on) => {
+  const seen = engine(on, { base: null, login: { api_key: 'OTHER', host: 'http://localhost:2' } })
+  await $.command.run({ command: 'bhop', args: 'on' })
+  expect(seen.fetched.length > 0).toBe(true)
+  expect(seen.fetched.filter(f => !f.includes('http://localhost:2/'))).toEqual([])
+})
+
+test('a call that cannot be judged is refused while on', async ($, on) => {
+  const seen = engine(on, { key: 'K' })
+  let ran = 0
+  on('tool.call', () => {
+    ran++
+    return { result: { text: 'ran' } }
+  })
+  await $.command.run({ command: 'bhop', args: 'on' })
+  seen.isBroken = true
+  const denied: any = await $.tool.call({ tool: 'Read', file_path: '/proj/a.ts' })
+  expect(String(denied.deny ?? denied.text)).toContain('확인 실패')
+  expect(ran).toBe(0)
+})
+
+test('a link the engine cannot follow is refused', async ($, on) => {
+  engine(on, { key: 'K' })
+  on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: 0, isLink: true } }))
+  on('tool.call', () => ({ result: { text: 'ran' } }))
+  await $.command.run({ command: 'bhop', args: 'on' })
+  const denied: any = await $.tool.call({ tool: 'Read', file_path: '/proj/a.ts' })
+  expect(String(denied.deny ?? denied.text)).toContain('어디로 이어지는지 모르는 링크')
+})
+
+test("a project's baze.md that leads out of the project is not read", async ($, on) => {
+  const seen = engine(on, { key: 'K' })
+  on('fs.stat', (_: unknown, e: any) => {
+    const call = JSON.stringify(e)
+    if (/proj\W+baze\.md"/.test(call)) return { value: { kind: 'file', size: 1, mtimeMs: 0, isLink: true, realPath: '/else/notes.md' } }
+    return /proj"/.test(call) ? { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, realPath: '/proj' } } : { deny: 'ENOENT' }
+  })
+  await $.command.run({ command: 'bhop', args: 'on' })
+  expect(seen.toasts.some(t => t.includes('링크라 보내지 않습니다'))).toBe(true)
+})
+
+test('an agent started before OFF is not one for Ajou after ON again', async ($, on) => {
+  const seen = engine(on, { key: 'K' })
+  on('tool.call', () => ({ result: { text: 'ran' } }))
+  await $.command.run({ command: 'bhop', args: 'mode subagents' })
+  await $.command.run({ command: 'bhop', args: 'on' })
+  const read = async (): Promise<any> => $.tool.call({ tool: 'Read', file_path: '/proj/.env', agentId: `a${seen.spawned.length}` })
+  await $.agent.spawn({ description: 't', prompt: 'x', subagentType: 'general-purpose' } as any)
+  const before = await read()
+  expect(String(before.deny ?? before.text)).toContain('차단 경로(.env)')
+  await $.command.run({ command: 'bhop', args: 'off' })
+  await $.command.run({ command: 'bhop', args: 'on' })
+  expect((await read()).deny).toBeUndefined()
+})
+
+test('a session that is on keeps its mode when another has saved one', async ($, on) => {
+  const seen = engine(on, { key: 'K' })
+  await $.command.run({ command: 'bhop', args: 'mode subagents' })
+  await $.command.run({ command: 'bhop', args: 'on' })
+  seen.saved = 'ajou-first'
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  expect((await $.command.run({ command: 'bhop', args: 'status' })).text).toContain('서브에이전트만 Ajou')
 })
 
 test('a moved folder that is a link is blocked at its other end too', async ($, on) => {
@@ -656,8 +756,9 @@ test('a new conversation puts the note of an earlier one in the prompt box, once
   expect(await pane.find({ key: 'carry-use' })).toBeDefined()
   expect(seen.saved).toBeDefined()
   seen.hasBox = true
+  seen.draft = '쓰던 글'
   await pane.press({ key: 'carry-use' })
-  expect(seen.draft).toBe('NOTE')
+  expect(seen.draft).toBe('쓰던 글\n\nNOTE')
   expect(await pane.find({ key: 'carry-use' })).toBeUndefined()
   expect(seen.saved).toBeUndefined()
   await pane.unmount()
@@ -674,6 +775,18 @@ test('the note says when it would go to Ajou, and 지우기 drops it unsent', as
   expect(await pane.find({ key: 'carry-drop' })).toBeUndefined()
   expect(seen.draft).toBe('')
   expect(seen.saved).toBeUndefined()
+  await pane.unmount()
+})
+
+test('지우기 leaves a newer note of another conversation', async ($, on) => {
+  const seen = engine(on, { key: 'K' })
+  seen.saved = CARRY
+  await $.command.run({ command: 'bhop', args: 'panel' })
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const newer = { ...CARRY, from: 's9', at: CARRY.at + 5 }
+  seen.saved = newer
+  await pane.press({ key: 'carry-drop' })
+  expect(seen.saved).toEqual(newer)
   await pane.unmount()
 })
 

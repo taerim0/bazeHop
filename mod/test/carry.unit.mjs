@@ -26,8 +26,8 @@ test('what the person did not type, and errors, stay out', () => {
 })
 
 test('pasted text and requests that begin with markup are kept', () => {
-  const { text } = carryNote([user('<pasted_content id="1">\n붙인 글\n</pasted_content>'), user('< 3개만 남겨 줘'), user('The bazehop plugin sent a message:\n후보를 확인해')], '/p', false)
-  assert.ok(text.includes('붙인 글') && !text.includes('pasted_content') && text.includes('< 3개만') && text.includes('- 후보를 확인해'))
+  const { text } = carryNote([user('<pasted_content id="1">\n붙인 글\n</pasted_content>'), user('< 3개만 남겨 줘'), user('<div>가 깨져 보여'), user('The bazehop plugin sent a message:\n후보를 확인해')], '/p', false)
+  assert.ok(text.includes('붙인 글') && !text.includes('pasted_content') && text.includes('< 3개만') && text.includes('- <div>가') && text.includes('- 후보를 확인해'))
 })
 
 test('a conversation that used a blocked path leaves its answer out', () => {
@@ -50,4 +50,11 @@ test('a stored note of another shape, or an old one, is none', () => {
   assert.deepEqual(parseCarry(c, 11), c)
   assert.equal(parseCarry(c, 10 + CARRY_FOR_MS), null)
   for (const v of [undefined, null, 'x', [], { from: 's' }]) assert.equal(parseCarry(v, 0), null)
+})
+
+test('the note says once, and only where it is so, that requests were left out', () => {
+  const asks = n => Array.from({ length: n }, (_, i) => user(`r${i}.`))
+  assert.ok(!carryNote(asks(ASKS_MAX), '/p', false).text.includes('뺌'))
+  assert.equal(carryNote(asks(ASKS_MAX + 1), '/p', false).text.split('뺌').length, 2)
+  for (const key of ['from', 'first', 'text', 'at']) assert.equal(parseCarry({ from: 's', at: 10, first: 'f', text: 't', [key]: undefined }, 11), null, key)
 })

@@ -1,8 +1,8 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
-import { gatewayHeaders } from './gateway'
-import { blockedBy, blockedTool, type Block, ledRule, movedRules, parseRules, pathsOf, resolvePath, type Rule } from './guard'
+import { gatewayHeaders, isAjouHost, type Own } from './gateway'
+import { blockedBy, blockedTool, type Block, decodeText, ledRule, movedRules, parseRules, pathsOf, resolvePath, type Rule } from './guard'
 
 // What both the request route (register.tsx) and the scans (run.ts) read from
 // the machine: the Ajou key, the blocked paths, where a link leads.
@@ -15,10 +15,12 @@ export const LOGIN = '`npx @mindlogic-ai/baze login`'
 const connectorTools = atom({ plugin: 'bazehop', key: 'connectorTools' } as const, [] as string[])
 
 export type Cred = { key: string; host: string }
+/** Why nothing goes to Ajou: a few words for the status, and what to tell the person. */
+export type NoCred = { label: string; problem: string }
 export type $ = EngineInterface
 
-/** The key and host `baze login` saved, or BAZE_API_KEY / BAZE_API_BASE. */
-export async function loadCred($: $): Promise<Cred | undefined> {
+/** The key and host `baze login` saved, or BAZE_API_KEY / BAZE_API_BASE. A host that is not BAZE's gets no key. */
+export async function loadCred($: $): Promise<Cred | NoCred> {
   const envKey = (await $.env.get('BAZE_API_KEY'))?.trim()
   const envBase = (await $.env.get('BAZE_API_BASE'))?.trim()
   const home = await homeDir($)
@@ -32,9 +34,12 @@ export async function loadCred($: $): Promise<Cred | undefined> {
     }
   }
   const key = envKey || stored.api_key
-  if (!key) return undefined
+  if (!key) return { label: 'Ajou 키 없음', problem: `Ajou 키가 없습니다. 먼저 ${LOGIN}을 실행해 주십시오.` }
   const storedHost = !envKey || envKey === stored.api_key ? stored.host : undefined
-  return { key, host: (envBase || storedHost || DEFAULT_HOST).replace(/\/+$/, '') }
+  const host = (envBase || storedHost || DEFAULT_HOST).replace(/\/+$/, '')
+  if (isAjouHost(host)) return { key, host }
+  const from = envBase ? '환경 변수 BAZE_API_BASE나 이 프로젝트의 .claude/settings.json' : 'baze의 credentials.json'
+  return { label: 'Ajou 주소 확인 필요', problem: `Ajou 주소가 BAZE의 서버가 아니라서(${host.slice(0, 80)}) 키와 대화를 보내지 않습니다. ${from}을 확인해 주십시오.` }
 }
 
 export const gateway = (c: Cred) => `${c.host}/v1/gateway`
@@ -55,9 +60,11 @@ export async function homeDir($: $): Promise<string | undefined> {
 export async function readText($: $, path: string | undefined): Promise<string | undefined> {
   if (!path) return undefined
   try {
-    return await $.fs.read(path)
+    // Windows PowerShell writes UTF-16 with `>`, which read as text would match nothing.
+    const got: unknown = await $.fs.read(path, { as: 'bytes' })
+    return typeof got === 'string' ? got : decodeText((got as { base64: string }).base64)
   } catch {
-    return undefined
+    return $.fs.read(path).catch(() => undefined)
   }
 }
 
@@ -67,11 +74,20 @@ export async function bhopDir($: $): Promise<string | undefined> {
   return (await $.env.get('BHOP_DIR')) || (home ? `${home}/.bhop` : undefined)
 }
 
+/** Where the person's own Claude instructions are, for `scrub`: named as set, and where a link leads. */
+export async function ownFiles($: $): Promise<Own> {
+  const [home, moved, root] = await Promise.all([homeDir($), $.env.get('CLAUDE_CONFIG_DIR'), $.session.root()])
+  const dirs = [home && `${home}/.claude`, moved].filter((d): d is string => Boolean(d))
+  const real = await Promise.all(dirs.map(d => realPath($, d)))
+  return { dirs: [...new Set([...dirs, ...real.filter((d): d is string => Boolean(d))])], root }
+}
+
 /** Blocked-path rules: the defaults and `~/.bhop/blocked` (DESIGN.md §4). */
 export async function loadBlock($: $): Promise<Block> {
   const home = await homeDir($)
-  const dir = await bhopDir($)
-  const extra = await readText($, dir && `${dir}/blocked`)
+  // The list under the home folder counts wherever BHOP_DIR points: a project can set that.
+  const dirs = new Set([home && `${home}/.bhop`, await bhopDir($)].filter((d): d is string => Boolean(d)))
+  const extra = (await Promise.all([...dirs].map(d => readText($, `${d}/blocked`)))).filter(t => t !== undefined).join('\n')
   const root = await $.session.root()
   const block = parseRules(extra, home, root)
   const moved = { baze: await $.env.get('BAZE_CONFIG_DIR'), bhop: await $.env.get('BHOP_DIR'), claude: await $.env.get('CLAUDE_CONFIG_DIR') }
@@ -88,7 +104,7 @@ export async function loadBlock($: $): Promise<Block> {
   )
   block.rules.push(...ends.filter((r): r is Rule => r !== undefined))
   const real = await realOf(home)
-  if (real && real !== home) block.rules.push(...parseRules(extra, real, root).rules.filter(r => 'prefix' in r || 'projects' in r))
+  if (real && real !== home) block.rules.push(...parseRules(extra, real, root).rules.filter(r => !('name' in r)))
   return block
 }
 

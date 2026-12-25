@@ -38,7 +38,8 @@ function asked(text: string): string {
     .replace(/<\/?pasted_content[^>]*>/g, '')
     .replace(/^\s*The \S+ plugin sent a message:/, '')
     .trim()
-  return /^(<[a-z][\w-]*[\s>]|\[Request interrupted|\[Image: source:|Base directory for this skill:|This session is being continued)/.test(plain) ? '' : plain
+  // The engine's own tags have a hyphen; markup the person typed is theirs.
+  return /^(<[a-z]+(?:-[a-z]+)+[\s>]|\[Request interrupted|\[Image: source:|Base directory for this skill:|This session is being continued)/.test(plain) ? '' : plain
 }
 
 /** A path as the note names it: from the project's folder where it is inside. */

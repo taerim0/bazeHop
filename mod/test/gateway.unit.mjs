@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
-import { bazeRules, connectorLabel, connectorsUsed, gatewayBody, gatewayHeaders, isConnector, PRIVATE_LABEL, RULES_MAX, stripPrivate } from '../hooks/gateway.ts'
+import { bazeRules, connectorLabel, connectorsUsed, gatewayBody, gatewayHeaders, isConnector, PRIVATE_LABEL, RULES_MAX, stripPrivate, isAjouHost } from '../hooks/gateway.ts'
 
 const END = '</' + 'system-reminder>'
 const reminder = [
@@ -58,6 +58,19 @@ test('stripPrivate keeps the other files the engine lists after a private one', 
     const next = `Contents of /repo/x.md (${label}):\n\nNEXT_RULE`
     assert.equal(stripPrivate(`a\n\nContents of /h/CLAUDE.md ${PRIVATE_LABEL}:\n\nSECRET\n\n${next}`).replace(/\s+/g, ' '), `a ${next}`.replace(/\s+/g, ' '))
   }
+})
+
+test('stripPrivate knows the own files by their path too, whatever their label', () => {
+  const file = (path, body, label = 'project instructions, checked into the codebase') => `Contents of ${path} (${label}):\n\n${body}`
+  const own = { dirs: ['C:\\Users\\u\\.claude', '/moved'], root: 'C:/Users/u/proj' }
+  const text = ['intro', file('C:\\Users\\u\\.claude\\CLAUDE.md', 'S1'), file('C:\\Users\\u\\notes\\index.md', 'S2'), file('/moved/rules/a.md', 'S3'), file('C:\\Users\\u\\CLAUDE.md', 'ABOVE'), file('C:\\Users\\u\\proj\\.claude\\CLAUDE.md', 'P1'), file('C:\\Users\\u\\proj\\docs\\x.md', 'P2')].join('\n\n')
+  const out = stripPrivate(text, own)
+  for (const s of ['S1', 'S2', 'S3']) assert.ok(!out.includes(s), s)
+  for (const s of ['intro', 'ABOVE', 'P1', 'P2']) assert.ok(out.includes(s), s)
+  // Without one of the person's own files, one outside the project is the project's import.
+  const alone = file('C:/shared/x.md', 'KEEP')
+  assert.equal(stripPrivate(alone, own), alone)
+  assert.ok(!gatewayBody(JSON.stringify({ messages: [{ role: 'user', content: [{ type: 'text', text }] }] }), new Set(), undefined, own).includes('S1'))
 })
 
 test('stripPrivate leaves text without the label untouched', () => {
@@ -192,4 +205,31 @@ test('connectors used so far are named once', () => {
   assert.deepEqual(connectorsUsed([use('mcp__claude_ai_Google_Drive__search'), use('mcp__claude_ai_Google_Drive__read'), use('mcp__github__pr'), use('Read')], new Set()), ['커넥터 Google Drive'])
   assert.equal(connectorLabel('mcp__1a59c906-04da-521d-bda7-7f71b9f9e01c__read'), '개인 커넥터')
   assert.ok(!isConnector('mcp__github__pr', new Set()))
+})
+
+test('a tool result of plain text, and an empty one, go as they are', () => {
+  const content = [{ type: 'tool_result', tool_use_id: 'a', content: 'text' }, { type: 'tool_result', tool_use_id: 'b', content: [] }, { type: 'tool_result', tool_use_id: 'c', content: [{ type: 'text', text: 'x' }] }]
+  assert.deepEqual(JSON.parse(gatewayBody(JSON.stringify({ messages: [{ role: 'user', content }] }), new Set())).messages[0].content, content)
+})
+
+test('a cache breakpoint of the block before a cut connector stays', () => {
+  const tool = { type: 'tool_reference', tool_name: 'mcp__claude_ai_Drive__x', cache_control: { type: 'ephemeral' } }
+  const out = content => JSON.parse(gatewayBody(JSON.stringify({ messages: [{ role: 'user', content }] }), new Set())).messages[0].content
+  assert.deepEqual(out([{ type: 'text', text: 'a', cache_control: { type: 'ephemeral', ttl: '1h' } }, tool])[0].cache_control, { type: 'ephemeral', ttl: '1h' })
+  assert.equal(out([{ type: 'text', text: 'a' }, { ...tool, cache_control: undefined }])[0].cache_control, undefined)
+})
+
+test('an empty system prompt is replaced by the rules, not kept beside them', () => {
+  assert.deepEqual(JSON.parse(gatewayBody(JSON.stringify({ system: '' }), new Set(), 'RULES')).system, [{ type: 'text', text: 'RULES' }])
+})
+
+test('with no project folder known, only the own files themselves are cut', () => {
+  const file = (path, body) => `Contents of ${path} (project instructions):\n\n${body}`
+  const out = stripPrivate([file('/h/.claude/CLAUDE.md', 'OWN'), file('/h/x.md', 'KEEP')].join('\n\n'), { dirs: ['/h/.claude'] })
+  assert.ok(!out.includes('OWN') && out.includes('KEEP'))
+})
+
+test('the key goes to BAZE over https or to this machine, nowhere else', () => {
+  for (const host of ['https://factchat-cloud.mindlogic.ai', 'https://api.baze.co', 'http://127.0.0.1:8080', 'http://localhost:1', 'http://[::1]:1']) assert.ok(isAjouHost(host), host)
+  for (const host of ['http://api.baze.co', 'https://evil.test', 'https://api.baze.co.evil.test', 'https://api.baze.co@evil.test', 'https://notbaze.co', 'http://localhost.evil.test', 'https://evil.test/#api.baze.co', 'file://localhost/x', 'api.baze.co', '']) assert.ok(!isAjouHost(host), host)
 })

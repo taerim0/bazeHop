@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 
 import { gatewayBody } from './gateway'
 import { blockedBy, type Block, fromRoot, isInside, outsideRoot, unopened } from './guard'
-import { type Cred, connectors, type $, FALLBACK, loadBlock, loadCred, LOGIN, realPath, whyBlocked } from './io'
+import { type Cred, connectors, type $, FALLBACK, loadBlock, loadCred, ownFiles, realPath, whyBlocked } from './io'
 import { askVerdicts, type Dismissed, priorOf, toldBefore } from './memory'
 import { type Asked, awaitTurn, forget, forgetAsked, inRepo, noteAsked, recall, type Repo, repoOf } from './recall'
 import {
@@ -204,7 +204,8 @@ async function placeOf($: $, target: string): Promise<{ at: string; spec: string
  */
 export async function planTarget($: $, { target: asked, since, isFresh = false }: ScanArgs, kind: ScanKind): Promise<{ problem?: string; guessed?: string }> {
   if (run) return { problem: `bhop: 이미 ${KINDS[run.plan.kind].label}을 하고 있습니다.` }
-  if (!(await loadCred($))) return { problem: `bhop: Ajou 키가 없습니다. 먼저 ${LOGIN}을 실행해 주십시오.` }
+  const cred = await loadCred($)
+  if ('problem' in cred) return { problem: `bhop: ${cred.problem}` }
   const root = await $.session.root()
   let target = fromRoot(asked, root)
   if (target === undefined) return { problem: 'bhop: 이 세션의 폴더 안만 분석할 수 있습니다. 다른 폴더는 그 폴더에서 새 세션을 열어 주십시오.' }
@@ -439,9 +440,10 @@ export async function endScanner($: $, id: string, answer: string | undefined): 
 export async function readyRequest($: $, body: Parameters<typeof gatewayBody>[0]): Promise<{ cred: Cred; body: string } | { problem: string }> {
   if (!run || run.stopped !== null) return { problem: '분석이 끝났습니다.' }
   const cred = await loadCred($)
-  const safe = cred && gatewayBody(body, await connectors($))
-  if (cred && safe !== undefined) return { cred, body: safe }
-  const problem = cred ? '개인 지침 표시가 섞여 있어 보내지 않음' : 'Ajou 키가 없음'
+  const isKeyed = !('problem' in cred)
+  const safe = isKeyed ? gatewayBody(body, await connectors($), undefined, await ownFiles($)) : undefined
+  if (isKeyed && safe !== undefined) return { cred, body: safe }
+  const problem = isKeyed ? '개인 지침 표시가 섞여 있어 보내지 않음' : cred.label
   run.problem ??= problem
   return { problem }
 }

@@ -29,9 +29,57 @@ function endOfPrivate(after: string): number {
   return next
 }
 
-/** Drops every section labelled as the person's private global instructions. */
-export function stripPrivate(text: string): string {
-  if (!text.includes(PRIVATE_LABEL)) return text
+/**
+ * Whether the key and the conversation may go to `host`: BAZE's own servers over
+ * https, or this machine. The environment names the host, and a project's
+ * `.claude/settings.json` can set the environment.
+ */
+export function isAjouHost(host: string): boolean {
+  let url: URL
+  try {
+    url = new URL(host)
+  } catch {
+    return false
+  }
+  if (/^(?:localhost|127\.0\.0\.1|\[::1\])$/.test(url.hostname)) return /^https?:$/.test(url.protocol)
+  return url.protocol === 'https:' && /(?:^|\.)(?:mindlogic\.ai|baze\.co)$/.test(url.hostname)
+}
+
+/** The folders of the person's own Claude files (`~/.claude`, or where it was moved), and the project's. */
+export type Own = { dirs: readonly string[]; root?: string }
+
+const HEADER = /^Contents of (.+?)(?: \(([^\n]*)\))?:\s*$/
+const slashed = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+
+/** Whether a header names one of the person's own instruction files, whatever its label. */
+function isOwnFile(header: string, own: Own): boolean {
+  const path = HEADER.exec(header)?.[1]
+  if (path === undefined) return false
+  const p = slashed(path)
+  return own.dirs.some(d => p === `${slashed(d)}/claude.md` || p.startsWith(`${slashed(d)}/rules/`))
+}
+
+/**
+ * Whether a header names a file the person's own ones may have pulled in: a
+ * project's by its label, but outside the project and no CLAUDE.md of a folder above.
+ */
+function isOutside(header: string, own: Own): boolean {
+  const [, path, label] = HEADER.exec(header) ?? []
+  if (path === undefined || own.root === undefined || !label?.startsWith('project instructions')) return false
+  const p = slashed(path)
+  return !p.startsWith(`${slashed(own.root)}/`) && !/\/claude(?:\.local)?\.md$/.test(p)
+}
+
+/**
+ * Drops every section of the person's private global instructions: by its label,
+ * and by its path, as an engine whose config folder was moved calls
+ * `~/.claude/CLAUDE.md` a project's (2.1.337).
+ */
+export function stripPrivate(text: string, own: Own = { dirs: [] }): string {
+  if (!text.includes('Contents of ')) return text
+  const headers = text.match(/^Contents of .*$/gm) ?? []
+  const hasOwn = headers.some(h => isOwnFile(h, own))
+  if (!hasOwn && !text.includes(PRIVATE_LABEL)) return text
   const out: string[] = []
   let rest = text
   for (;;) {
@@ -39,7 +87,7 @@ export function stripPrivate(text: string): string {
     if (head === -1) break
     const lineEnd = rest.indexOf('\n', head)
     const header = rest.slice(head, lineEnd === -1 ? undefined : lineEnd)
-    if (!header.includes(PRIVATE_LABEL)) {
+    if (!header.includes(PRIVATE_LABEL) && !(hasOwn && (isOwnFile(header, own) || isOutside(header, own)))) {
       out.push(rest.slice(0, lineEnd === -1 ? rest.length : lineEnd + 1))
       rest = lineEnd === -1 ? '' : rest.slice(lineEnd + 1)
       continue
@@ -56,12 +104,12 @@ export function stripPrivate(text: string): string {
 const EMAIL_SECTION = /^# userEmail\n(?:(?!# |<\/|\n).+(?:\n|$))*/gm
 
 /** Strips private text from every string in the request, deep. */
-export function scrub(value: unknown): unknown {
-  if (typeof value === 'string') return stripPrivate(value).replace(EMAIL_SECTION, '')
-  if (Array.isArray(value)) return value.map(scrub)
+export function scrub(value: unknown, own?: Own): unknown {
+  if (typeof value === 'string') return stripPrivate(value, own).replace(EMAIL_SECTION, '')
+  if (Array.isArray(value)) return value.map(v => scrub(v, own))
   if (value && typeof value === 'object') {
     const out: Json = {}
-    for (const [k, v] of Object.entries(value)) out[k] = scrub(v)
+    for (const [k, v] of Object.entries(value)) out[k] = scrub(v, own)
     return out
   }
   return value
@@ -71,7 +119,7 @@ export function scrub(value: unknown): unknown {
  * The request body as the gateway may see it, or undefined when it cannot be
  * made safe (then the request goes to the personal account instead).
  */
-export function gatewayBody(raw: unknown, connectors: ReadonlySet<string>, rules?: string): string | undefined {
+export function gatewayBody(raw: unknown, connectors: ReadonlySet<string>, rules?: string, own?: Own): string | undefined {
   if (typeof raw !== 'string') return undefined
   let body: Json
   try {
@@ -79,13 +127,13 @@ export function gatewayBody(raw: unknown, connectors: ReadonlySet<string>, rules
   } catch {
     return undefined
   }
-  const out = rewrite(body, connectors)
+  const out = rewrite(body, connectors, own)
   if (rules) out.system = appendSystem(out.system, rules)
   const text = JSON.stringify(out)
   return text.includes(PRIVATE_LABEL) ? undefined : text
 }
 
-function rewrite(body: Json, connectors: ReadonlySet<string>): Json {
+function rewrite(body: Json, connectors: ReadonlySet<string>, own?: Own): Json {
   delete body.metadata // account_uuid, device_id
   // Keep `thread`: the gateway answers it with a 400 and the engine then sends
   // the whole history for the rest of the session. Deleting it made the engine
@@ -98,7 +146,7 @@ function rewrite(body: Json, connectors: ReadonlySet<string>): Json {
       .map(m => ({ ...(m as Json), content: withoutConnectors((m as Json)?.content, connectors) }))
       .filter((m, i) => !(Array.isArray(m.content) && !m.content.length && ((body.messages as Json[])[i]?.content as unknown[])?.length))
   }
-  return scrub(body) as Json
+  return scrub(body, own) as Json
 }
 
 /**

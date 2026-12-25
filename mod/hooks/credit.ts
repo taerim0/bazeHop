@@ -3,8 +3,8 @@
 // notes which those are, warns before the credits end, and says what to do
 // after. Pure, so plain Node can test it (mod/test/credit.unit.mjs).
 
-/** A conversation Ajou has answered, by its session id, and when it first did, in ms. */
-export type Met = { id: string; at: number }
+/** A conversation Ajou has answered: its session id, when it first did, in ms, and what its copies are known by. */
+export type Met = { id: string; at: number; mark?: string }
 
 export const MET_MAX = 200
 /** Past this a conversation is hardly picked up again. */
@@ -12,11 +12,24 @@ export const MET_FOR_MS = 60 * 24 * 60 * 60 * 1000
 
 /** The stored list; one of another shape is none. */
 export const parseMet = (value: unknown): Met[] =>
-  Array.isArray(value) ? value.filter((v): v is Met => typeof v?.id === 'string' && typeof v.at === 'number') : []
+  Array.isArray(value) ? value.filter((v): v is Met => typeof v?.id === 'string' && typeof v.at === 'number' && (v.mark === undefined || typeof v.mark === 'string')) : []
 
 /** `list` with `id`, less what is old or past the most kept. */
 export const addMet = (list: readonly Met[], id: string, now: number): Met[] =>
-  [...list.filter(m => m.id !== id && now - m.at < MET_FOR_MS), { id, at: now }].slice(-MET_MAX)
+  [...list.filter(m => m.id !== id && now - m.at < MET_FOR_MS), { ...list.find(m => m.id === id), id, at: now }].slice(-MET_MAX)
+
+/** How a conversation begins, its first request and answer, as a short hash; undefined before it has both. */
+export function markOf(rows: readonly { role: string; text: string }[]): string | undefined {
+  const [asked, said] = ['user', 'assistant'].map(role => rows.find(r => r.role === role && r.text.trim())?.text)
+  if (asked === undefined || said === undefined) return undefined
+  let [a, b] = [0xdeadbeef, 0x41c6ce57]
+  for (const c of `${asked}\0${said}`) {
+    const code = c.codePointAt(0)!
+    a = Math.imul(a ^ code, 2654435761)
+    b = Math.imul(b ^ code, 1597334677)
+  }
+  return [a ^ (b >>> 16), b ^ (a >>> 13)].map(n => (n >>> 0).toString(36)).join('-')
+}
 
 /** A balance under this is low, whatever a turn takes. */
 export const LOW_FLOOR = 200

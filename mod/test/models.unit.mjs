@@ -48,3 +48,11 @@ test('a first request is asked about when it takes much', () => {
   assert.deepEqual(firstCost(200_000, undefined), { tokens: 200_000, low: null, high: null })
   assert.deepEqual(firstCost(200_000, { ...opus, cacheWrite: null, cacheWrite1h: null }), { tokens: 200_000, low: 1000, high: 1600 })
 })
+
+test('a model of another kind or without the Claude path is not offered, and one without a price shows none', () => {
+  const row = (id, more) => ({ id, type: 'llm', endpoints: ['/v1/gateway/claude/v1/messages/'], ...more })
+  const list = parseModels(JSON.stringify({ data: [row('claude-a-1', { type: 'image' }), row('claude-b-1', { endpoints: null }), row('claude-c-1', { endpoints: ['/other/'] }), row('claude-d-1', { pricing: { input: 1, output: 'x' } })] }))
+  assert.deepEqual(list.map(m => m.id), ['claude-d-1'])
+  assert.equal(priceText(list[0]), '')
+  assert.ok(!costText({ tokens: 200000, low: 5, high: null }).includes('null'))
+})

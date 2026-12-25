@@ -80,3 +80,10 @@ test('main is told to leave out what only missed the five', () => {
   assert.ok(askVerdicts(5).includes('5개에 들지 못한'))
   assert.ok(!askVerdicts().includes('들지 못한'))
 })
+
+test('an earlier judgement of a whole file is not one of a line, nor the other way', () => {
+  const at = line => ({ file: 'a.ts', line })
+  assert.deepEqual(priorOf([at(null)], 'a.ts', null), at(null))
+  assert.equal(priorOf([at(null)], 'a.ts', 1), undefined)
+  assert.equal(priorOf([at(1)], 'a.ts', null), undefined)
+})

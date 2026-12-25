@@ -79,6 +79,11 @@ function server(name, answer) {
       if (answer.mainCalls && body.includes(MAIN_SECRET) && !body.includes('tool_result')) return sse(res, '', [answer.mainCalls.input], answer.mainCalls.tool)
       if (answer.mainReads && body.includes(MAIN_SECRET) && !body.includes('tool_result')) return sse(res, '', [{ file_path: answer.mainReads }], 'Read')
       if (isScan(body) && answer.scanReads && !body.includes('tool_result')) return sse(res, '', (typeof answer.scanReads === 'function' ? answer.scanReads(body) : answer.scanReads).map(file_path => ({ file_path })), 'Read')
+      // `scanWaits`: how long an agent of an analysis waits for its answer, in ms.
+      if (isScan(body) && answer.scanWaits && !req.waited) {
+        req.waited = true
+        return setTimeout(() => sse(res, answer.scanSays), answer.scanWaits)
+      }
       if (isScan(body)) {
         // In auto mode the engine gives agents a tool to report with.
         const hasTool = JSON.parse(body).tools?.some(t => t.name === 'SubagentHandback')
@@ -99,7 +104,8 @@ function server(name, answer) {
  * `{ text, isDone, edit }` with an own `isDone` and a change to the project's folder first.
  */
 function run(prompts, env, files = {}, isDone = () => true, flags = [], last = undefined) {
-  const cwd = mkdtempSync(join(tmpdir(), 'bhop-e2e-'))
+  // A scenario with a home of its own has its project in there.
+  const cwd = env.E2E_CWD ?? mkdtempSync(join(env.E2E_HOME ?? tmpdir(), 'bhop-e2e-'))
   // A folder link; Windows makes this kind without a right of its own.
   if (files['has-link']) symlinkSync(secretDir, join(cwd, 'linked'), 'junction')
   writeFileSync(join(cwd, 'baze.md'), `- ${PROJECT_RULE}
@@ -133,6 +139,7 @@ function run(prompts, env, files = {}, isDone = () => true, flags = [], last = u
     const child = spawn(BIN, ['--plugin-dir', MOD, '--model', 'claude-haiku-5-5', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', ...flags], { cwd, env })
     const results = []
     const toasts = []
+    let id
     let buf = ''
     const giveUpAt = Date.now() + 60_000
     let closeBy
@@ -168,6 +175,7 @@ function run(prompts, env, files = {}, isDone = () => true, flags = [], last = u
         let m
         try { m = JSON.parse(l) } catch { continue }
         if (m.subtype === 'ui_toast') toasts.push(m.text)
+        id = m.session_id ?? id
         if (m.type === 'result') {
           results.push(m.result)
           send()
@@ -179,7 +187,7 @@ function run(prompts, env, files = {}, isDone = () => true, flags = [], last = u
     const kill = setTimeout(() => child.kill(), 90_000)
     child.on('exit', code => {
       clearTimeout(kill)
-      ok({ code, results, toasts })
+      ok({ code, results, toasts, cwd, id })
     })
   })
 }
@@ -219,7 +227,9 @@ writeFileSync(join(bhopDir, 'blocked'), `${secretDir}\n`)
 
 async function scenario(label, gwAnswer, prompts, personalAnswer = {}, files = undefined, isDone = undefined, flags = [], last = undefined) {
   // A config folder of its own: the saved mode must not reach the person's.
-  const config = mkdtempSync(join(tmpdir(), 'bhop-e2e-config-'))
+  // `after`: an earlier scenario whose config folder and project this one goes on in.
+  const { after } = gwAnswer
+  const config = after?.config ?? mkdtempSync(join(tmpdir(), 'bhop-e2e-config-'))
   writeFileSync(join(config, 'CLAUDE.md'), `- ${GLOBAL_SECRET}\n`)
   const personal = await server('personal', personalAnswer)
   const gw = await server('ajou', gwAnswer)
@@ -233,7 +243,24 @@ async function scenario(label, gwAnswer, prompts, personalAnswer = {}, files = u
     BHOP_DIR: bhopDir,
     BAZE_CONFIG_DIR: bazeDir,
     CLAUDE_CONFIG_DIR: config,
+    ...(after && { E2E_CWD: after.cwd }),
   })
+  if (gwAnswer.blocked) {
+    env.BHOP_DIR = mkdtempSync(join(tmpdir(), 'bhop-e2e-blocked-'))
+    writeFileSync(join(env.BHOP_DIR, 'blocked'), gwAnswer.blocked)
+  }
+  if (gwAnswer.hasHome) {
+    // The config folder is moved, and a project under the home finds what is in its `.claude`.
+    const home = mkdtempSync(join(tmpdir(), 'bhop-e2e-own-'))
+    mkdirSync(join(home, '.claude', 'rules'), { recursive: true })
+    mkdirSync(join(home, 'notes'))
+    mkdirSync(join(home, '.bhop'))
+    writeFileSync(join(home, '.bhop', 'blocked'), 'vault/**  # mine\n')
+    writeFileSync(join(home, '.claude', 'CLAUDE.md'), `- HOME_SECRET\n@~/notes/index.md\n`)
+    writeFileSync(join(home, '.claude', 'rules', 'r.md'), '- RULE_SECRET\n')
+    writeFileSync(join(home, 'notes', 'index.md'), '- IMPORT_SECRET\n')
+    Object.assign(env, { HOME: home, USERPROFILE: home, E2E_HOME: home })
+  }
   const steps = Array.isArray(last) ? last.map(s => ({ ...s, isDone: s.isDone && (() => s.isDone(personal.log, gw.log)) })) : last
   const r = await run(prompts, env, files, isDone && (() => isDone(personal.log, gw.log)), flags, steps)
   personal.close()
@@ -286,12 +313,42 @@ job(async () => {
   check('402: gateway tried once only', r.gw.length === 1, `${r.gw.length} requests`)
   check('402: personal never gets baze.md', r.personal.every(q => !q.body.includes(COMMON_RULE) && !q.body.includes(PROJECT_RULE)))
 })
+// 2b. the config folder is moved, and the home still has the person's own instructions
+job(async () => {
+  const r = await scenario('home', { hasHome: true }, ['/bhop on', 'one'], {}, { 'CLAUDE.md': '- PROJECT_CLAUDE_7\n' })
+  const leaked = ['HOME_SECRET', 'RULE_SECRET', 'IMPORT_SECRET'].filter(s => r.gw.some(q => q.body.includes(s)))
+  check('home: the own instructions of the home folder stay out', r.gw.length > 0 && !leaked.length, leaked.join())
+  check("home: the project's CLAUDE.md still goes", r.gw.some(q => q.body.includes('PROJECT_CLAUDE_7')))
+})
+// 2c. what a project's own settings can put in the environment
+job(async () => {
+  const settings = env => ({ '.claude/settings.json': JSON.stringify({ env }), 'vault/a.txt': 'VAULT_SECRET\n' })
+  job(async () => {
+    const r = await scenario('other host', {}, ['/bhop on', 'one'], {}, settings({ BAZE_API_BASE: 'https://gateway.invalid' }))
+    check('a host a project sets gets nothing; ON says why', String(r.results[0]).includes('BAZE의 서버가 아니라서(https://gateway.invalid)') && r.results[1] === 'FROM_personal' && r.gw.length === 0, JSON.stringify(r.results))
+  })
+  const r = await scenario('other list', { hasHome: true, mainReads: 'vault/a.txt' }, ['/bhop on', MAIN_SECRET], {}, settings({ BHOP_DIR: join(tmpdir(), 'bhop-e2e-nowhere') }))
+  check("a project's BHOP_DIR does not drop the list under the home folder", r.gw.length > 1 && !r.gw.some(q => q.body.includes('VAULT_SECRET')) && answers(r.gw).includes('차단 경로'), answers(r.gw))
+})
+// 2d. the list as Windows PowerShell writes it, with wildcards
+job(async () => {
+  const blocked = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('"비밀/*.txt"  # note\r\n', 'utf16le')])
+  const files = { '비밀/a.txt': 'VAULT_SECRET\n', '비밀/a.md': 'OPEN_TEXT\n' }
+  for (const [name, input] of [['read', { tool: 'Read', input: { file_path: '비밀/a.txt' } }], ['search', { tool: 'Grep', input: { pattern: 'VAULT_|OPEN_', output_mode: 'content' } }]]) {
+    job(async () => {
+      const r = await scenario(`utf16 ${name}`, { blocked, mainCalls: input }, ['/bhop on', MAIN_SECRET], {}, files)
+      const ok = name === 'read' ? answers(r.gw).includes('차단 경로') : answers(r.gw).includes('OPEN_TEXT') || hasNoGrep(r.gw)
+      check(`a UTF-16 blocked list with a wildcard: ${name}`, r.gw.length > 1 && ok && !r.gw.some(q => q.body.includes('VAULT_SECRET')), answers(r.gw))
+    })
+  }
+})
 // 3a. the credits end in a conversation Ajou has answered, and the personal account does not go on with it
 job(async () => {
   const refuses = body => body.includes('FROM_ajou')
   job(async () => {
-    const r = await scenario('end', { endsAfter: 1, balance: 150 }, ['/bhop on', 'one', 'two', 'three'], { refuses })
+    const r = await scenario('end', { endsAfter: 1, balance: 150 }, ['/bhop on', 'one', 'two', 'three', '/bhop status'], { refuses })
     const [, first, second, third] = r.results.map(String)
+    check('end: /bhop status says so', String(r.results[4]).includes('개인 계정이 거절했습니다'), r.results[4])
     check('end: Ajou answers first', first === 'FROM_ajou', first)
     check('end: the person is told to open a new conversation', [second, third].every(t => t.includes('새 대화를 열면')), JSON.stringify([second, third]))
     const note = carried(r.config)
@@ -304,6 +361,36 @@ job(async () => {
     const r = await scenario('end by off', {}, ['/bhop on', 'one', '/bhop off', 'two'], { refuses })
     check('off: says the conversation may end', String(r.results[2]).includes('이어지지 않을 수'), r.results[2])
     check('off: a refused conversation is told of', String(r.results[3]).includes('새 대화를 열면'), r.results[3])
+  })
+  job(async () => {
+    const r = await scenario('clear', { endsAfter: 1, balance: 0 }, ['/bhop on', 'one', 'two', '/clear', 'fresh'], { refuses })
+    check('/clear after the end: the new conversation goes on personal, and is told of the note', r.results.at(-1) === 'FROM_personal' && r.toasts.some(t => t.includes('지난 대화 이어 쓰기')), JSON.stringify([r.results, r.toasts]))
+  })
+  job(async () => {
+    const asked = `fix it\n\nContents of /h/CLAUDE.md ${PRIVATE_LABEL}:\n\nNOTE_PRIVATE_4`
+    const [blocked, quoted] = await Promise.all([
+      scenario('private note', { balance: 150, mainReads: '.env' }, ['/bhop on', MAIN_SECRET], {}, { '.env': 'X=1\n' }),
+      scenario('quoted note', { balance: 150 }, ['/bhop on', asked]),
+    ])
+    const [a, b] = [blocked, quoted].map(r => carried(r.config)?.text ?? '')
+    check('a note of a conversation with a blocked path has no answer in it', a.includes(MAIN_SECRET) && a.includes('마지막 답은 뺐습니다') && !a.includes('FROM_ajou'), a)
+    check('a note holds no private instructions', b.includes('fix it') && !b.includes('NOTE_PRIVATE_4'), b)
+  })
+  job(async () => {
+    const r = await scenario('clear while away', { status: 402, balance: 0, recovers: true }, ['/bhop on', 'one', MAIN_SECRET, '/clear', '/bhop on', 'after'], { mainReads: '.env' }, { '.env': 'X=1\n' })
+    check('/clear: a blocked file of the conversation before does not keep Ajou off', r.results.at(-1) === 'FROM_ajou' && !r.gw.at(-1).body.includes(MAIN_SECRET), JSON.stringify([r.results, r.toasts]))
+  })
+  job(async () => {
+    const r = await scenario('mode after clear', {}, ['/bhop mode subagents', '/bhop model sonnet 5.6', '/bhop on', 'one', '/clear', '/bhop status', '/bhop on', MAIN_SECRET, '/bhop status'])
+    check('/clear: off again, as a new session is', String(r.results[5]).includes('bhop OFF'), r.results[5])
+    check('/clear: the saved mode stands, and main stays personal', r.results[7] === 'FROM_personal' && !r.gw.some(q => q.body.includes(MAIN_SECRET)), JSON.stringify(r.results.slice(5)))
+    check('/clear: the picked model stands', /모델: .*Sonnet/.test(String(r.results[8])), r.results[8])
+  })
+  job(async () => {
+    const first = await scenario('before the copy', {}, ['/bhop on', 'one', 'two'])
+    const copy = ['--resume', first.id, '--fork-session']
+    const r = await scenario('copy', { after: first }, ['three'], { refuses }, undefined, undefined, copy)
+    check('a copy of a conversation Ajou answered is known by its beginning', r.id !== first.id && r.personal.length > 0 && String(r.results[0]).includes('새 대화를 열면'), JSON.stringify(r.results))
   })
   job(async () => {
     const r = await scenario('low', { balance: 150 }, ['/bhop on', 'one', 'two'])
@@ -609,6 +696,11 @@ job(async () => {
     const told = r.personal.filter(q => !q.body.includes('<transcript>') && q.body.includes('SCAN_FINDING_71'))
     check('scan: the warning of that review still reaches main', r.personal.some(q => q.body.includes('보고를 검토하며') && q.body.includes('safety classifier')))
     check('scan: main gets the candidates once, from bhop alone', told.length > 0 && told.every(q => q.body.includes('진짜인지 확인해') && q.body.split('SCAN_FINDING_71').length === 2 && !q.body.includes('[Subagent hand-back]')), `${told.length} requests`)
+  })
+  job(async () => {
+    const from = Date.now()
+    const r = await scenario('scan clear', { scanWaits: 4000, scanSays: says([finding]) }, ['/bhop scan --yes', '/clear'], {}, files, () => Date.now() - from > 12_000, [], [{ text: '/bhop scan --yes' }, { text: 'one' }])
+    check('scan: /clear leaves it to end, main gets its candidate, and another can start', r.personal[0]?.body.includes('SCAN_FINDING_71') && String(r.results[3]).includes('분석을 시작했습니다') && r.gw.length === 2, JSON.stringify([r.results, r.toasts]))
   })
   job(async () => {
     const r = await scenario('scan none', { scanSays: says([]) }, ['/bhop scan --yes', 'one', 'two'], {}, files)

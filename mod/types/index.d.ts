@@ -4,7 +4,8 @@ export type Route =
   /** `left`: the balance last read before Ajou refused. */
   | { kind: 'exhausted'; at: number; left?: number | null }
   | { kind: 'key-error'; status: number }
-  | { kind: 'no-key' }
+  /** `label`: what is missing, in a few words. */
+  | { kind: 'no-key'; label: string }
 
 /** One line of the recent-switch log the pane shows. */
 export type Switch = { at: number; text: string }

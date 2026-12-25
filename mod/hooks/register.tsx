@@ -12,7 +12,7 @@ import {
   gateway,
   loadBlock,
   loadCred,
-  LOGIN,
+  ownFiles,
   readText,
   realPath,
   toGateway,
@@ -42,7 +42,7 @@ import {
 } from './run'
 import { markAsked, takeVerdicts } from './recall'
 import { type Carry, carryKey, carryNote, parseCarry } from './carry'
-import { addMet, endText, isLow, isRefilled, lowText, MAY_END, parseMet } from './credit'
+import { addMet, endText, isLow, isRefilled, lowText, markOf, MAY_END, parseMet } from './credit'
 import { daysToReset, isWide, MONTHLY, percentLeft, perDay, RING, ringSvg } from './view'
 import type { Route, RulesInfo, Switch } from '../types'
 
@@ -112,7 +112,7 @@ async function readRules($: $, path: string | undefined, block: Block, root?: st
 async function blockedSoFar($: $): Promise<string[]> {
   try {
     const messages = await $.session.messages({ as: 'api' })
-    return [...new Set([...blockedInHistory(scrub(messages), await loadBlock($)), ...connectorsUsed(messages, await connectors($)), ...touched])]
+    return [...new Set([...blockedInHistory(scrub(messages, await ownFiles($)), await loadBlock($)), ...connectorsUsed(messages, await connectors($)), ...touched])]
   } catch {
     return ['대화 기록을 확인하지 못함', ...touched]
   }
@@ -151,11 +151,16 @@ let poll: { cancel: () => void } | undefined
 const MET_KEY = 'ajou-sessions'
 /** The conversation Ajou answered in this process, noted in the store already. */
 let metId: string | undefined
+/** The one whose beginning is noted too. */
+let markedId: string | undefined
 /** Subagents Ajou has answered. */
 const metAgents = new Set<string>()
 /** The balance as main's turn began, and what its last one took. */
 let turnFrom: number | null = null
 let lastSpent = 0
+/** The balance read after the latest answer, and how long a turn's end waits for it. */
+let lastRead: Promise<void> = Promise.resolve()
+const LAST_READ_MS = 3000
 
 /** Notes that Ajou has answered this conversation; the store keeps it for a later resume. */
 async function noteMet($: $): Promise<void> {
@@ -170,21 +175,76 @@ async function noteMet($: $): Promise<void> {
   }
 }
 
+/** Notes how a conversation Ajou has answered begins, once it has an answer, to know a copy of it by. */
+async function noteMark($: $): Promise<void> {
+  try {
+    const id = await $.session.id()
+    if (metId !== id || markedId === id) return
+    const mark = markOf(await $.session.messages())
+    if (mark === undefined) return
+    markedId = id
+    const met = parseMet(await $.store.get(MET_KEY))
+    if (met.some(m => m.id === id && !m.mark)) await $.store.set(MET_KEY, met.map(m => (m.id === id ? { ...m, mark } : m)))
+  } catch {
+    // a copy is not known then
+  }
+}
+
 /** Whether Ajou has ever answered this conversation. */
 async function hasMet($: $): Promise<boolean> {
   try {
     const id = await $.session.id()
-    return metId === id || parseMet(await $.store.get(MET_KEY)).some(m => m.id === id)
+    if (metId === id) return true
+    const met = parseMet(await $.store.get(MET_KEY))
+    if (met.some(m => m.id === id)) return true
+    // A copy (`/branch`, `--fork-session`) has an id of its own and the same beginning.
+    const mark = met.some(m => m.mark) ? markOf(await $.session.messages()) : undefined
+    return mark !== undefined && met.some(m => m.mark === mark)
   } catch {
     return false
   }
+}
+
+/**
+ * Sets a conversation up with what was saved. Each has a state of its own, so
+ * after `/clear` too the mode is the default until this puts the saved one back.
+ */
+async function takeUp($: $): Promise<void> {
+  // While on, the session keeps its own mode: another session may have saved
+  // one that sends the main conversation, which this one never agreed to.
+  if (!(await read($, isOn))) {
+    poll?.cancel()
+    poll = undefined
+    const saved = parseMode(await $.store.get(MODE_KEY).catch(() => undefined))
+    if (saved) await update($, mode, () => saved)
+    const id = parseModelId(await $.store.get(MODEL_KEY).catch(() => undefined))
+    if (id) await update($, pickedModel, () => id)
+    return
+  }
+  startPoll($)
+  void refreshBalance($)
+  void refreshModels($)
+}
+
+/**
+ * The process went on under another conversation. An empty one (`/clear`) holds
+ * nothing of what was read before, and is told of a note as a new session is.
+ */
+async function afterSwap($: $): Promise<void> {
+  if ((await $.session.messages()).length) return
+  touched.clear()
+  // A question about the conversation that is gone.
+  await update($, confirm, () => null)
+  await tellCarry($)
 }
 
 /** Leaves a note for a new conversation to go on from. A failure costs only that. */
 async function leaveCarry($: $, hasEnded: boolean): Promise<void> {
   try {
     const [from, root, at] = await Promise.all([$.session.id(), $.session.root(), $.clock.now()])
-    const [rows, hits] = await Promise.all([$.session.messages(), blockedSoFar($)])
+    const [all, hits, own] = await Promise.all([$.session.messages(), blockedSoFar($), ownFiles($)])
+    // The new conversation may go to Ajou, and the note has no label to be cut by.
+    const rows = all.map(r => ({ ...r, text: scrub(r.text, own) as string }))
     // The engine keeps our own word on a refusal as if it were an answer.
     const note = carryNote(rows.filter(r => !isGuide(r.text) && !r.text.includes(endText(false))), root, hits.length > 0)
     if (note) await $.store.set(carryKey(root), { from, at, ...note, hasEnded, isTold: false } satisfies Carry)
@@ -219,9 +279,13 @@ async function tellCarry($: $): Promise<void> {
 }
 
 async function dropCarry($: $): Promise<void> {
+  const shown = await read($, carry)
   await update($, carry, () => null)
   try {
-    await $.store.delete(carryKey(await $.session.root()))
+    const key = carryKey(await $.session.root())
+    // Another conversation may have left a newer one since the pane was drawn.
+    const kept = (await $.store.get(key)) as Partial<Carry> | undefined
+    if (kept?.from === shown?.from && kept?.at === shown?.at) await $.store.delete(key)
   } catch {
     // it goes with its age
   }
@@ -231,7 +295,9 @@ async function dropCarry($: $): Promise<void> {
 async function useCarry($: $): Promise<void> {
   const left = await read($, carry)
   if (!left) return
-  const { isFilled } = await $.prompt.fill({ text: left.text, mode: 'append' }).catch(() => ({ isFilled: false }))
+  const draft = await $.prompt.read().then(b => b.text, () => '')
+  const gap = !draft.trim() || draft.endsWith('\n\n') ? '' : '\n\n'
+  const { isFilled } = await $.prompt.fill({ text: gap + left.text, mode: 'append' }).catch(() => ({ isFilled: false }))
   if (!isFilled) {
     $.ui.toast('bhop: 입력창에 넣지 못했습니다. 열린 확인 창이 있으면 닫고 다시 눌러 주십시오.')
     return
@@ -262,7 +328,7 @@ function whereText(on_: boolean, r: Route, m: Mode): string {
   if (!on_) return 'OFF · 개인 계정'
   if (r.kind === 'ajou') return mainStaysPersonal(m) ? 'ON · 서브에이전트만 Ajou' : 'ON · Ajou'
   if (r.kind === 'exhausted') return 'ON · 개인 (Ajou 소진)'
-  if (r.kind === 'no-key') return 'ON · 개인 (Ajou 키 없음)'
+  if (r.kind === 'no-key') return `ON · 개인 (${r.label})`
   return `ON · 개인 (Ajou 키 오류 ${r.status})`
 }
 
@@ -271,7 +337,7 @@ function headline(on_: boolean, r: Route, m: Mode): string {
   if (!on_) return '개인 계정 사용 중'
   if (r.kind === 'ajou') return mainStaysPersonal(m) ? '서브에이전트만 Ajou로 보내는 중' : 'Ajou로 보내는 중'
   if (r.kind === 'exhausted') return '개인으로 전환됨 · Ajou 소진'
-  if (r.kind === 'no-key') return '개인으로 전환됨 · Ajou 키 없음'
+  if (r.kind === 'no-key') return `개인으로 전환됨 · ${r.label}`
   return `개인으로 전환됨 · Ajou 키 오류 ${r.status}`
 }
 
@@ -294,6 +360,11 @@ async function beginTurn($: $): Promise<void> {
   turnFrom = await read($, balance)
 }
 async function endTurn($: $): Promise<void> {
+  // The last answer's balance may still be on its way, and with it the warning and the note.
+  await noteMark($)
+  const enough = new AbortController()
+  await Promise.race([lastRead, $.clock.sleep(LAST_READ_MS, { signal: enough.signal }).catch(() => undefined)])
+  enough.abort()
   const left = await read($, balance)
   if (turnFrom !== null && left !== null) lastSpent = Math.max(0, turnFrom - left)
   // Near the end, each turn's may be the last; a refused one has left its own.
@@ -303,7 +374,7 @@ async function endTurn($: $): Promise<void> {
 
 async function refreshBalance($: $) {
   const cred = await loadCred($)
-  if (!cred) return
+  if ('problem' in cred) return
   try {
     const res = await $.http.fetch(`${gateway(cred)}/credits/`, {
       headers: { authorization: `Bearer ${cred.key}` },
@@ -367,7 +438,7 @@ const whyText = (why: Why) => [why.hits.length ? hitsText(why.hits) : '', why.co
 async function refreshModels($: $, again = false): Promise<void> {
   if (!again && (await read($, models)).length) return
   const cred = await loadCred($)
-  if (!cred) return
+  if ('problem' in cred) return
   try {
     const res = await $.http.fetch(`${gateway(cred)}/models/`, { headers: { authorization: `Bearer ${cred.key}` }, timeoutMs: 15000 })
     const list = res.ok ? parseModels(res.text) : []
@@ -428,7 +499,8 @@ function startPoll($: $) {
  * stays personal the conversation does not go to Ajou, so there is nothing to ask.
  */
 async function turnOn($: $, force = false): Promise<string> {
-  if (!(await loadCred($))) return `bhop: Ajou 키가 없습니다. 먼저 ${LOGIN}을 실행해 주십시오.`
+  const cred = await loadCred($)
+  if ('problem' in cred) return `bhop: ${cred.problem}`
   const m = await read($, mode)
   const isSent = (await read($, isOn)) && (await read($, route)).kind === 'ajou'
   const why = force || mainStaysPersonal(m) || isSent ? undefined : await whyAsk($)
@@ -445,6 +517,7 @@ async function turnOn($: $, force = false): Promise<string> {
   await logSwitch($, mainStaysPersonal(m) ? 'ON → 서브에이전트만 Ajou' : 'ON → Ajou')
   startPoll($)
   await Promise.all([refreshBalance($), refreshRules($), refreshModels($)])
+  if ((await loadBlock($).catch(() => undefined))?.isGarbled) $.ui.toast('bhop: ~/.bhop/blocked에 읽을 수 없는 글자가 있습니다. 그 줄은 막지 못하니 파일을 UTF-8로 다시 저장해 주십시오.')
   if (mainStaysPersonal(m)) return 'bhop ON: 지금부터 시작하는 서브에이전트의 요청만 Ajou 크레딧으로 보냅니다. 메인 대화는 개인 계정을 사용합니다.'
   return 'bhop ON: 이 세션의 모델 요청을 Ajou 크레딧으로 보냅니다. 이미 대화에 있는 내용도 Ajou로 전송됩니다. 크레딧이 떨어지면 개인 계정으로 보내지만, Ajou에서 쓰던 대화는 이어지지 않을 수 있습니다.'
 }
@@ -500,7 +573,7 @@ async function togglePower($: $) {
     return
   }
   const said = await turnOn($)
-  if (await read($, isOn)) $.ui.toast('bhop ON → Ajou')
+  if (await read($, isOn)) $.ui.toast(mainStaysPersonal(await read($, mode)) ? 'bhop ON → 서브에이전트만 Ajou' : 'bhop ON → Ajou')
   else if (await read($, confirm)) await openPane($)
   else $.ui.toast(said)
 }
@@ -640,20 +713,15 @@ export const register: Register = on => {
     const started = await next(e)
     void refreshRules($)
     void tellCarry($)
-    // While on, the session keeps its own mode: another session may have saved
-    // one that sends the main conversation, which this one never agreed to.
-    if (!(await read($, isOn))) {
-      const saved = parseMode(await $.store.get(MODE_KEY).catch(() => undefined))
-      if (saved) await update($, mode, () => saved)
-      const id = parseModelId(await $.store.get(MODEL_KEY).catch(() => undefined))
-      if (id) await update($, pickedModel, () => id)
-    }
-    if (await read($, isOn)) {
-      startPoll($)
-      void refreshBalance($)
-      void refreshModels($)
-    }
+    await takeUp($)
     return started
+  })
+
+  // `/clear`, `/branch`, `/resume`: no `session.start` comes for these.
+  on('session.load', async ($, e, next) => {
+    const loaded = await next(e)
+    if (loaded.skip === undefined) await takeUp($).then(() => afterSwap($)).catch(() => undefined)
+    return loaded
   })
 
   on('command.run', { command: 'bhop' }, async ($, e) => {
@@ -685,7 +753,7 @@ export const register: Register = on => {
       const picked = await read($, pickedModel)
       const b = await read($, balance)
       const where = whereText(await read($, isOn), await read($, route), await read($, mode))
-      return { text: `bhop ${where}${b === null ? '' : ` · Ajou 잔액 ${fmt(b)}`}\n서브에이전트 모델: ${picked === null ? '그대로' : modelName(picked)}\nbaze.md: ${rulesText(info)} (${info.common ?? '?'})` }
+      return { text: `bhop ${where}${b === null ? '' : ` · Ajou 잔액 ${fmt(b)}`}${(await read($, endedIn)) === (await $.session.id().catch(() => undefined)) ? '\n이 대화는 개인 계정이 거절했습니다. 새 대화를 열고 bhop 패널의 「지난 대화 이어 쓰기」를 눌러 주십시오.' : ''}\n서브에이전트 모델: ${picked === null ? '그대로' : modelName(picked)}\nbaze.md: ${rulesText(info)} (${info.common ?? '?'})` }
     }
     return { text: '사용법: /bhop on | off | mode | model | scan | refactor | bugs | tests | docs | map | forget | status | panel' }
   })
@@ -1080,13 +1148,13 @@ export const register: Register = on => {
     if (!goesToAjou(await read($, mode), agent, cleanAgents)) return toPersonal()
 
     const cred = await loadCred($)
-    if (!cred) {
-      await update($, route, () => ({ kind: 'no-key' }) as Route)
-      await logSwitch($, 'Ajou 키 없음 → 개인')
-      $.ui.toast(`bhop: Ajou 키가 없어 개인 계정으로 보냅니다. ${LOGIN} 후 다시 켜 주십시오.`)
+    if ('problem' in cred) {
+      await update($, route, () => ({ kind: 'no-key', label: cred.label }) as Route)
+      await logSwitch($, `${cred.label} → 개인`)
+      $.ui.toast(`bhop: 개인 계정으로 보냅니다. ${cred.problem} 고친 뒤 다시 켜 주십시오.`)
       return toPersonal()
     }
-    const body = gatewayBody(e.init?.body, await connectors($), await loadRules($))
+    const body = gatewayBody(e.init?.body, await connectors($), await loadRules($), await ownFiles($))
     if (body === undefined) {
       if (Date.now() - unsafeToldAt > UNSAFE_QUIET_MS) {
         unsafeToldAt = Date.now()
@@ -1104,7 +1172,7 @@ export const register: Register = on => {
       if (routed.value.ok) {
         if (agent === undefined) await noteMet($)
         else metAgents.add(agent)
-        void refreshBalance($)
+        lastRead = refreshBalance($)
       }
       return routed
     }
