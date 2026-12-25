@@ -1,6 +1,6 @@
 {
   "name": "bazehop",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "description": "Route Claude Code model requests through Ajou BAZE credits first, then fall back to your own account.",
   "license": "MIT",
   "types": "./types/index.d.ts"

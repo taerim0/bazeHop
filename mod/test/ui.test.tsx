@@ -15,7 +15,7 @@ const SURFACES = ['terminal', 'desktop'] as const
 /** Stands for the engine: a key in the env, an empty disk, a gateway with credit. */
 function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unknown; listing?: string; sizes?: string; isSpawnRefused?: boolean; repo?: boolean; models?: string; tokens?: number; dirs?: string; blocked?: string; realPath?: string; claudeDir?: string; base?: string | null; login?: unknown } = {}) {
   const env: Record<string, string | undefined> = { BAZE_API_KEY: opts.key, BAZE_API_BASE: opts.base === null ? undefined : (opts.base ?? 'http://localhost:1'), HOME: '/home/u', BHOP_DIR: opts.dirs, BAZE_CONFIG_DIR: opts.dirs, CLAUDE_CONFIG_DIR: opts.claudeDir }
-  const seen = { toasts: [] as string[], fetched: [] as string[], hasBox: true, draft: '', opened: 0, saved: opts.saved, isOnline: true, remaining: 7000, spawned: [] as any[], sum: 'sum1', onSubmit: (_: string) => {},isBroken: false, isKeyRefused: false, onRecall: undefined as (() => Promise<void>) | undefined }
+  const seen = { toasts: [] as string[], fetched: [] as string[], hasBox: true, draft: '', opened: 0, saved: opts.saved, isOnline: true, remaining: 7000, spawned: [] as any[], sum: 'sum1', onSubmit: (_: string) => {},creditStatus: 200, creditText: '', isBroken: false, isKeyRefused: false, onRecall: undefined as (() => Promise<void>) | undefined }
   on('env.get', (_: unknown, e: { name: string }) => (seen.isBroken ? { deny: 'broken' } : { value: env[e.name] }))
   on('fs.read', (_: unknown, e: any) => {
     const call = JSON.stringify(e)
@@ -27,7 +27,7 @@ function engine(on: any, opts: { key?: string; history?: unknown[]; saved?: unkn
   on('session.id', () => ({ value: 's1' }))
   // No test can raise the engine's own model request, so a refused key is put in the state.
   on('state.set', { plugin: 'bazehop', key: 'route' }, (_: unknown, e: any, next: any) => next(seen.isKeyRefused ? { ...e, value: { kind: 'key-error', status: 401 } } : e))
-  on('http.fetch', (_: unknown, e: any) => (seen.fetched.push(JSON.stringify(e)), JSON.stringify(e).includes('/models/') ? { value: { ok: opts.models !== undefined, status: 200, headers: {}, text: opts.models ?? '' } } : { value: { ok: seen.isOnline, status: seen.isOnline ? 200 : 500, headers: {}, text: JSON.stringify({ total: { remaining: seen.remaining } }) } }))
+  on('http.fetch', (_: unknown, e: any) => (seen.fetched.push(JSON.stringify(e)), JSON.stringify(e).includes('/models/') ? { value: { ok: opts.models !== undefined, status: 200, headers: {}, text: opts.models ?? '' } } : { value: seen.creditStatus !== 200 ? { ok: false, status: seen.creditStatus, headers: {}, text: seen.creditText } : { ok: seen.isOnline, status: seen.isOnline ? 200 : 500, headers: {}, text: JSON.stringify({ total: { remaining: seen.remaining } }) } }))
   on('session.model', () => ({ value: 'claude-opus-5-6' }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: opts.tokens, window: 1_000_000 }, rateLimits: [] } }))
   const git = (call: string) => (call.includes('rev-parse') ? (opts.repo ? '/proj/.git\n/proj\n\n' : '') : call.includes('--others') ? 'src/a.ts\0src/b.ts\0' : call.includes('hash-object') ? `${seen.sum}\n` : call.includes('cat-file') ? opts.sizes : opts.listing)
@@ -202,6 +202,55 @@ test('ON tells of a blocked list it cannot read', async ($, on) => {
   const seen = engine(on, { key: 'K', blocked: '~/\uFFFD\uFFFD\n' })
   await $.command.run({ command: 'bhop', args: 'on' })
   expect(seen.toasts.some(t => t.includes('UTF-8로 다시 저장'))).toBe(true)
+})
+
+test('ON with a refused key stays off and says why', async ($, on) => {
+  const seen = engine(on, { key: 'K', ...ONE })
+  seen.creditStatus = 401
+  seen.creditText = JSON.stringify({ detail: { data: { reason: 'expired' } } })
+  for (const args of ['on', 'on force', 'scan --yes']) expect((await $.command.run({ command: 'bhop', args })).text).toContain('키를 거절했습니다(401, 만료된 키)')
+  expect((await $.command.run({ command: 'bhop', args: 'status' })).text).toContain('OFF')
+  expect(seen.spawned).toEqual([])
+})
+
+test('ON with no credits left says so, asks nothing, and goes to Ajou once there are some', async ($, on) => {
+  const seen = engine(on, { key: 'K', ...ONE, history: ENV_READ })
+  seen.remaining = 0
+  expect((await $.command.run({ command: 'bhop', args: 'on' })).text).toContain('잔액이 없어 지금은 개인 계정으로')
+  expect((await $.command.run({ command: 'bhop', args: 'status' })).text).toContain('Ajou 소진')
+  expect((await $.command.run({ command: 'bhop', args: 'scan --yes' })).text).toContain('잔액이 없어 분석할 수 없습니다')
+  expect(seen.spawned).toEqual([])
+  // What the conversation holds is asked about before it goes.
+  seen.remaining = 8000
+  await $.command.run({ command: 'bhop', args: 'status' })
+  expect(seen.toasts.some(t => t.includes('8,000로 회복됐지만 꺼 두었습니다'))).toBe(true)
+})
+
+test('시작 with no credits left sends nothing and says why', async ($, on) => {
+  const seen = engine(on, { key: 'K', ...ONE })
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await $.command.run({ command: 'bhop', args: 'scan' })
+  seen.remaining = 0
+  await pane.press({ key: 'scan-start' })
+  expect(seen.spawned).toEqual([])
+  expect(seen.toasts.some(t => t.includes('잔액이 없어 분석할 수 없습니다'))).toBe(true)
+  await pane.unmount()
+})
+
+test('a key that works again brings Ajou back', async ($, on) => {
+  const seen = engine(on, { key: 'K' })
+  seen.isKeyRefused = true
+  await $.command.run({ command: 'bhop', args: 'on' })
+  seen.isKeyRefused = false
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  seen.creditStatus = 401
+  await pane.press({ key: 'refresh' })
+  expect(await pane.find({ type: 'Text', text: /Ajou 키 오류 401/ })).toBeDefined()
+  seen.creditStatus = 200
+  await pane.press({ key: 'refresh' })
+  expect(await pane.find({ type: 'Text', text: /Ajou로 보내는 중/ })).toBeDefined()
+  expect(seen.toasts.some(t => t.includes('키를 다시 쓸 수 있어'))).toBe(true)
+  await pane.unmount()
 })
 
 test('a host that is not BAZE gets neither the key nor a request', async ($, on) => {

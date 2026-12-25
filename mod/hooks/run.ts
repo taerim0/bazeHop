@@ -122,7 +122,7 @@ export function doneText(s: ScanView): string {
   const { candidate } = kindOf(s)
   if (s.kind === 'map' && (s.found || s.hasMap)) return '읽은 내용을 모아 메인 대화가 안내를 씁니다.'
   if (s.found) return `${candidate} ${s.found}개를 메인 대화가 확인합니다.`
-  if (s.unread >= s.files) return '분석하지 못했습니다. 읽은 파일이 없습니다.'
+  if (s.unread >= s.files) return `분석하지 못했습니다. ${s.stopped ?? s.problem ?? '읽은 파일이 없습니다'}.`
   if (s.kind === 'map') return '안내를 쓸 내용을 얻지 못했습니다.'
   if (s.hasMap) return '파일 안에서는 후보를 찾지 못했습니다. 파일 사이의 구조를 메인 대화가 확인합니다.'
   return `${s.unread ? '읽은 파일에서는 ' : ''}${candidate}를 찾지 못했습니다.`

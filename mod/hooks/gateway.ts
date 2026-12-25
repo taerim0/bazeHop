@@ -45,6 +45,9 @@ export function isAjouHost(host: string): boolean {
   return url.protocol === 'https:' && /(?:^|\.)(?:mindlogic\.ai|baze\.co)$/.test(url.hostname)
 }
 
+/** The model a request asks for. A quote inside a text is escaped, so the first plain match is the request's own. */
+export const modelOf = (raw: unknown): string | undefined => (typeof raw === 'string' ? /"model":"([^"\\]+)"/.exec(raw)?.[1] : undefined)
+
 /** The folders of the person's own Claude files (`~/.claude`, or where it was moved), and the project's. */
 export type Own = { dirs: readonly string[]; root?: string }
 
