@@ -34,7 +34,10 @@ export const READER = {
 - 확인하지 못한 것과 추측은 그렇다고 밝힙니다.`,
   tools: ['Read', 'Grep', 'Glob'],
   model: 'haiku',
+  // Left out it takes the session's, which may be high.
+  effort: 'medium',
   omitClaudeMd: true,
+  maxTurns: 30,
 } as const
 
 /** The reader's full name, as the Agent tool takes it. */
@@ -72,6 +75,18 @@ export const isGuide = (text: string): boolean => text.includes(GUIDE) || text.i
 export function parseMode(value: unknown): Mode | undefined {
   return MODES.find(m => m.value === value)?.value
 }
+
+/** A mode as a person types it: its name, its label, or a part of the label that only one has. */
+export function namedMode(word: string): Mode | undefined {
+  const plain = (s: string) => s.toLowerCase().replace(/[\s·「」"']/g, '')
+  const asked = plain(word)
+  if (!asked) return undefined
+  const fits = MODES.filter(m => [m.value, m.label, ...m.label.split(' · '), m.label.split(' ')[0]!].some(n => plain(n) === asked))
+  return fits.length === 1 ? fits[0]!.value : undefined
+}
+
+/** The modes a line each, for the command. */
+export const modeList = (): string => MODES.map(m => `- /bhop mode ${m.value}: ${m.label}`).join('\n')
 
 /** The engine names the agent a request belongs to here; the main loop has none. */
 const AGENT_HEADER = 'x-claude-code-agent-id'

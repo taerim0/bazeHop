@@ -249,6 +249,9 @@ function isUnder(p: string, r: Exclude<Rule, { name: RegExp }>, root: string | u
   return !(isProjectName(r.tail) && root !== undefined && !p.startsWith('~') && p.startsWith(`${resolvePath(root, {})}/`))
 }
 
+/** `.env.example` and its kin list the names a project needs, not their values. */
+const ENV_SAMPLE = /^\.env(?:\.[\w-]+)*\.(?:example|sample|template|dist)$/i
+
 /** The rule `path` falls under, if any. */
 export function blockedBy(path: string, block: Block): string | undefined {
   const p = resolvePath(path, block)
@@ -256,6 +259,7 @@ export function blockedBy(path: string, block: Block): string | undefined {
   const base = p.slice(p.lastIndexOf('/') + 1)
   const opened = base.replace(/(?!^):.*$/, '').replace(/[. ]+$/, '')
   for (const r of block.rules) {
+    if (r.src === '.env.*' && ENV_SAMPLE.test(opened)) continue
     if ('name' in r ? r.name.test(base) || r.name.test(opened) : isUnder(p, r, block.root)) return r.src
   }
   return undefined

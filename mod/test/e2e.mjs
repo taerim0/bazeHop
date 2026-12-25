@@ -403,6 +403,7 @@ job(async () => {
     const first = await scenario('before the copy', {}, ['/bhop on', 'one', 'two'])
     const copy = ['--resume', first.id, '--fork-session']
     const r = await scenario('copy', { after: first }, ['three'], { refuses }, undefined, undefined, copy)
+    check('a conversation of Ajou taken up while off is told of, once', r.toasts.filter(t => t.includes('Ajou에서 쓰던 대화입니다')).length === 1 && !first.toasts.some(t => t.includes('Ajou에서 쓰던')), JSON.stringify([first.toasts, r.toasts]))
     check('a copy of a conversation Ajou answered is known by its beginning', r.id !== first.id && r.personal.length > 0 && String(r.results[0]).includes('새 대화를 열면'), JSON.stringify(r.results))
   })
   job(async () => {
@@ -540,13 +541,14 @@ job(async () => {
   })
   job(async () => {
     const reader = { description: 'probe', prompt: AGENT_TASK, subagent_type: 'bazehop:reader' }
-    const r = await scenario('auto reader', {}, ['/bhop mode subagents-auto', '/bhop on', MAIN_SECRET], { spawns: [reader] })
+    const r = await scenario('auto reader', {}, ['/bhop mode subagents-auto', '/bhop on', MAIN_SECRET], { spawns: [reader] }, undefined, undefined, ['--effort', 'low'])
     const q = r.gw[0]
     check('auto: the reader goes to Ajou', q !== undefined && !r.gw.some(x => x.body.includes(MAIN_SECRET)), `${r.gw.length} requests`)
     if (q) {
       const body = JSON.parse(q.body)
       check('auto: the reader only reads', body.tools.map(t => t.name).sort().join() === 'Glob,Grep,Read', body.tools.map(t => t.name).join())
       check('auto: the reader runs on Haiku', /haiku/.test(body.model), body.model)
+      check('auto: the reader thinks at medium', body.output_config?.effort === 'medium', JSON.stringify(body.output_config))
       check('auto: the reader stays light', q.body.length < 20_000, `${q.body.length} bytes`)
       noLeak('auto reader', q)
     }

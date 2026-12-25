@@ -31,7 +31,9 @@ import {
   type ScanPlan,
   type Tracked,
   typeOf,
+  unknownText,
   warningPrompt,
+  whyEmpty,
   withSizes,
 } from './scan'
 import type { ScanView } from '../types'
@@ -97,6 +99,7 @@ const viewOf = (plan: ScanPlan, phase: ScanView['phase'], r?: Run, known = 0): S
     groups: plan.groups.length,
     blocked: plan.blocked,
     large: plan.large.length,
+    added: plan.added ?? 0,
     known,
     low,
     high,
@@ -139,6 +142,17 @@ async function listTracked($: $, at: string, spec: string, isLiteral: boolean): 
   const tracked = parseListing(listed.stdout)
   const sized = await $.process.run(['git', 'cat-file', '--batch-check=%(objectsize)'], { cwd, stdin: tracked.map(f => `${f.id}\n`).join('') })
   return { exitCode: sized.exitCode, tracked: tracked.map(f => ({ ...f, path: at ? `${at}/${f.path}` : f.path })), sizes: sized.stdout, isCut: listed.isStdoutTruncated }
+}
+
+/** The files at `spec` git neither tracks nor ignores; none where it does not say. */
+async function listAdded($: $, at: string, spec: string, isLiteral: boolean): Promise<string[]> {
+  const root = await $.session.root()
+  try {
+    const { exitCode, stdout } = await $.process.run(['git', ...(isLiteral ? ['--literal-pathspecs'] : []), 'ls-files', '-z', '--others', '--exclude-standard', '--', spec], { cwd: at ? `${root}/${at}` : root })
+    return exitCode === 0 ? stdout.split('\0').filter(Boolean).map(p => (at ? `${at}/${p}` : p)) : []
+  } catch {
+    return []
+  }
 }
 
 /**
@@ -202,7 +216,8 @@ async function placeOf($: $, target: string): Promise<{ at: string; spec: string
  * the project is no repository but holds one, that one is meant and `guessed`,
  * as the person did not name it.
  */
-export async function planTarget($: $, { target: asked, since, isFresh = false }: ScanArgs, kind: ScanKind): Promise<{ problem?: string; guessed?: string }> {
+export async function planTarget($: $, { target: asked, since, isFresh = false, unknown }: ScanArgs, kind: ScanKind): Promise<{ problem?: string; guessed?: string }> {
+  if (unknown) return { problem: unknownText(unknown) }
   if (run) return { problem: `bhop: 이미 ${KINDS[run.plan.kind].label}을 하고 있습니다.` }
   const cred = await loadCred($)
   if ('problem' in cred) return { problem: `bhop: ${cred.problem}` }
@@ -212,9 +227,11 @@ export async function planTarget($: $, { target: asked, since, isFresh = false }
   let isGuessed = false
   let listed: Listed
   let at = ''
+  let spec: string | undefined
   try {
     const place = await placeOf($, target)
     at = place?.at ?? ''
+    spec = place?.spec
     // Not on the disk: perhaps a pattern, which git reads.
     listed = place ? await listTracked($, place.at, place.spec, true) : await listTracked($, '', target, false)
     if (listed.exitCode !== 0) {
@@ -233,6 +250,7 @@ export async function planTarget($: $, { target: asked, since, isFresh = false }
       target = inside
       isGuessed = true
       at = there.at
+      spec = there.spec
       listed = await listTracked($, there.at, there.spec, true)
     }
   } catch {
@@ -240,6 +258,10 @@ export async function planTarget($: $, { target: asked, since, isFresh = false }
   }
   if (listed.exitCode !== 0) return { problem: 'bhop: git이 파일 목록을 주지 않았습니다. 그 폴더에서 git status가 되는지 확인해 주십시오.' }
   if (listed.isCut) return { problem: `bhop: 파일이 너무 많습니다. /bhop ${kind} src처럼 폴더를 지정해 주십시오.` }
+  if (spec === undefined && !listed.tracked.length) {
+    const isBase = since === '' && isRef(target)
+    return { problem: `bhop: ${oneLine(target)}을(를) 찾지 못했습니다.${isBase ? ` 비교할 기준이라면 --changed=${target}처럼 붙여 적어 주십시오.` : ' 경로를 확인해 주십시오.'}` }
+  }
   let files = withSizes(listed.tracked, listed.sizes)
   let from: string | undefined
   if (since !== undefined) {
@@ -250,9 +272,9 @@ export async function planTarget($: $, { target: asked, since, isFresh = false }
     if (!files.length) return { problem: `bhop: ${from} 이후 바뀐 파일이 없습니다. 새로 만든 파일은 git add를 해야 보입니다.` }
   }
   const block = await loadBlock($)
-  const plan = planScan(target, files, p => blockedBy(`${root}/${p}`, block) !== undefined, kind)
+  const plan = planScan(target, files, p => blockedBy(`${root}/${p}`, block) !== undefined, kind, await listAdded($, at, spec ?? target, spec !== undefined))
   plan.since = from
-  if (!plan.files) return { problem: 'bhop: 분석할 소스 파일이 없습니다. git이 추적하는 파일만 봅니다.' }
+  if (!plan.files) return { problem: `bhop: ${whyEmpty(plan, listed.tracked.length)}` }
   if (plan.groups.length > GROUPS_MAX) {
     return { problem: `bhop: 범위가 너무 넓습니다(파일 ${plan.files}개, 예상 ${estimate(plan).join('~')}크레딧). /bhop ${kind} src처럼 폴더를 지정해 주십시오.` }
   }
@@ -265,7 +287,9 @@ export async function planTarget($: $, { target: asked, since, isFresh = false }
 
 /** `/bhop forget [경로]`: forgets what main judged false in that repository; the message to show. */
 export async function forgetCommand($: $, args: string): Promise<string> {
-  const place = await placeOf($, fromRoot(parseArgs(args).target, await $.session.root()) ?? '..').catch(() => undefined)
+  const { target, unknown } = parseArgs(args)
+  if (unknown) return `bhop: ${oneLine(unknown)}은(는) 없는 옵션이라 아무것도 지우지 않았습니다. /bhop forget 폴더처럼 적어 주십시오.`
+  const place = await placeOf($, fromRoot(target, await $.session.root()) ?? '..').catch(() => undefined)
   const repo = place && (await repoOf($, place.at))
   if (!repo) return 'bhop: git 저장소를 찾지 못했습니다. /bhop forget 폴더처럼 저장소 폴더를 지정해 주십시오.'
   try {

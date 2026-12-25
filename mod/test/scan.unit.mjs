@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { candidates, estimate, FILE_MAX, FINDINGS_MAX, GROUP_BYTES, parseAnswer, parseListing, planScan, ranked, refusalText, reportPrompt, groupPrompt, handedBack, hasMap, isKind, isRef, KINDS, MAP_MAX, onlyChanged, parseArgs, typeOf, warningPrompt, withSizes } from '../hooks/scan.ts'
+import { candidates, estimate, FILE_MAX, FINDINGS_MAX, GROUP_BYTES, groupPrompt, handedBack, hasMap, isKind, isRef, KINDS, MAP_MAX, onlyChanged, parseAnswer, parseArgs, parseListing, planScan, ranked, refusalText, reportPrompt, typeOf, warningPrompt, whyEmpty, withSizes } from '../hooks/scan.ts'
 
 const never = () => false
 
@@ -199,4 +199,29 @@ test('refactor is estimated a little above scan', () => {
 test('the most main reports is said once, for the kinds that set one', () => {
   for (const [kind, { how, most }] of Object.entries(KINDS)) assert.equal(/최대 (\d+)개만 보고/.exec(how)?.[1], most?.toString(), kind)
   assert.deepEqual(Object.keys(KINDS).filter(kind => KINDS[kind].most), ['refactor', 'tests'])
+})
+
+test('what two agents found at one line is one candidate', () => {
+  const f = (over = {}) => ({ file: 'a.ts', line: 3, kind: '빈 값', severity: 'low', how: 'x', evidence: '', ...over })
+  const o = results => ({ results: results.map(findings => ({ findings })) })
+  assert.deepEqual(ranked(o([[f()], [f({ severity: 'high', how: 'y' })]])).map(x => x.how), ['y'])
+  assert.equal(candidates(o([[f()], [f()]])), 1)
+  // One agent's two at a line, other kinds and those with no line stay.
+  assert.equal(ranked(o([[f(), f({ how: 'y' })]])).length, 2)
+  assert.equal(ranked(o([[f()], [f({ kind: '경쟁 상태' })], [f({ line: 4 })]])).length, 3)
+  assert.equal(ranked(o([[f({ line: null })], [f({ line: null })]])).length, 2)
+})
+
+test('an option there is none of is named', () => {
+  assert.equal(parseArgs('src --chnaged').unknown, '--chnaged')
+  assert.equal(parseArgs('—changed').unknown, '—changed')
+  for (const args of ['src --changed=main --yes', '"my --dir"', 'my-dir', 'src/--yes', 'notes - copy']) assert.equal(parseArgs(args).unknown, undefined, args)
+})
+
+test('new files git does not track are counted, and an empty plan says why', () => {
+  const secret = p => p === 's.ts'
+  const plan = planScan('.', [{ path: 'a.bin', bytes: 9 }, { path: 's.ts', bytes: 9 }], secret, 'scan', ['n.ts', 's.ts', 'pic.png', 'dist/x.ts'])
+  assert.equal(plan.added, 1)
+  assert.match(whyEmpty(plan, 2), /지원하지 않는 형식.*차단 경로 1개.*새 파일이 1개/)
+  assert.match(whyEmpty(planScan('.', [], secret), 0), /추적하는 파일이 없습니다/)
 })

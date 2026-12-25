@@ -20,7 +20,7 @@ import {
   whyBlocked,
 } from './io'
 import { costText, findModel, firstCost, type FirstCost, modelName, parseModelId, parseModels, priceText, takesPick, type Model } from './models'
-import { agentOf, DEFAULT_MODE, goesToAjou, guideChange, mainStaysPersonal, MODES, parseMode, READER, READER_TYPE, startsClean, type Mode, isGuide } from './mode'
+import { agentOf, DEFAULT_MODE, goesToAjou, guideChange, mainStaysPersonal, modeList, MODES, namedMode, parseMode, READER, READER_TYPE, startsClean, type Mode, isGuide } from './mode'
 import { isKind, KINDS, oneLine, parseArgs, SCAN_TYPES, type ScanKind } from './scan'
 import {
   addScanner,
@@ -155,6 +155,8 @@ const MET_KEY = 'ajou-sessions'
 let metId: string | undefined
 /** The one whose beginning is noted too. */
 let markedId: string | undefined
+/** The conversation the person was last told is Ajou's. */
+let toldMetId: string | undefined
 /** Subagents Ajou has answered. */
 const metAgents = new Set<string>()
 /** The balance as main's turn began, and what its last one took. */
@@ -234,11 +236,25 @@ async function takeUp($: $): Promise<void> {
     if (saved) await update($, mode, () => saved)
     const id = parseModelId(await $.store.get(MODEL_KEY).catch(() => undefined))
     if (id) await update($, pickedModel, () => id)
+    await tellMet($)
     return
   }
   startPoll($)
   void refreshBalance($)
   void refreshModels($)
+}
+
+/** Tells, of a conversation taken up again while off, that Ajou has answered it: the personal account may refuse it. */
+async function tellMet($: $): Promise<void> {
+  try {
+    const id = await $.session.id()
+    if (toldMetId === id || !(await hasMet($)) || !(await $.session.messages()).length) return
+    toldMetId = id
+    const how = mainStaysPersonal(await read($, mode)) ? '/bhop mode ajou-first로 바꾸고 /bhop on을' : '/bhop on을'
+    $.ui.toast(`bhop: Ajou에서 쓰던 대화입니다. 지금은 꺼져 있어 개인 계정이 거절할 수 있습니다. 이어 가려면 먼저 ${how} 입력해 주십시오.`)
+  } catch {
+    // only a word of advice
+  }
 }
 
 /**
@@ -803,12 +819,26 @@ async function scanCommand($: $, kind: ScanKind, args: string): Promise<string> 
   if (problem) return problem
   if (asked.isSure && guessed === undefined) {
     await finishScan($, await startScan($))
-    return `bhop: ${KINDS[kind].label}을 시작했습니다. 이 코드는 Ajou로 전송됩니다.`
+    const added = (await scanView($))?.added
+    return `bhop: ${KINDS[kind].label}을 시작했습니다. 이 코드는 Ajou로 전송됩니다.${added ? ` git에 추가하지 않은 새 파일 ${added}개는 읽지 않습니다.` : ''}`
   }
   await openPane($)
   if (guessed !== undefined) return `bhop: 이 폴더 안의 git 저장소 ${oneLine(guessed)}을(를) 찾아 패널에 띄웠습니다. 시작을 누르기 전에는 아무것도 보내지 않습니다.`
   return 'bhop: 분석할 범위와 예상 크레딧을 패널에 띄웠습니다. 시작을 누르기 전에는 아무것도 보내지 않습니다.'
 }
+
+const labelOf = (m: Mode): string => MODES.find(x => x.value === m)?.label ?? m
+
+/** What each command does, a line each. */
+const HELP = `사용법:
+- /bhop on, /bhop off: 켜기, 끄기
+- /bhop status: 상태, 잔액, 모드
+- /bhop panel: 패널 열기
+- /bhop mode [이름]: 모드 보기, 바꾸기
+- /bhop model [이름]: 서브에이전트 모델 보기, 바꾸기
+${(Object.keys(KINDS) as ScanKind[]).map(k => `- /bhop ${k} [경로]: ${KINDS[k].label}`).join('\n')}
+- /bhop forget [경로]: 아님으로 판정한 후보의 기억 지우기
+분석에는 --changed(바뀐 파일만)와 --fresh(지난 판정 무시)를 붙일 수 있습니다.`
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
@@ -854,8 +884,9 @@ export const register: Register = on => {
       return { text: 'bhop 패널을 열었습니다.' }
     }
     if (arg === 'mode' || arg.startsWith('mode ')) {
-      const to = parseMode(arg.slice('mode '.length).trim())
-      if (!to) return { text: `사용법: /bhop mode ${MODES.map(m => m.value).join(' | ')}` }
+      const asked = arg.slice('mode '.length).trim()
+      const to = namedMode(asked)
+      if (!to) return { text: `${asked ? `bhop: ${oneLine(asked)}은(는) 없는 모드이거나 하나로 정해지지 않습니다.\n` : ''}지금 모드: ${labelOf(await read($, mode))}\n사용법:\n${modeList()}` }
       const text = await setMode($, to)
       if (await read($, confirm)) await openPane($)
       return { text }
@@ -866,10 +897,11 @@ export const register: Register = on => {
       const info = await refreshRules($)
       const picked = await read($, pickedModel)
       const b = await read($, balance)
-      const where = whereText(await read($, isOn), await shownRoute($), await read($, mode))
-      return { text: `bhop ${where}${b === null ? '' : ` · Ajou 잔액 ${fmt(b)}`}${(await read($, endedIn)) === (await $.session.id().catch(() => undefined)) ? '\n이 대화는 개인 계정이 거절했습니다. 새 대화를 열고 bhop 패널의 「지난 대화 이어 쓰기」를 눌러 주십시오.' : ''}\n서브에이전트 모델: ${picked === null ? '그대로' : modelName(picked)}\nbaze.md: ${rulesText(info)} (${info.common ?? '?'})` }
+      const [on_, m] = [await read($, isOn), await read($, mode)]
+      const where = whereText(on_, await shownRoute($), m)
+      return { text: `bhop ${where}${b === null ? '' : ` · Ajou 잔액 ${fmt(b)}`}${(await read($, endedIn)) === (await $.session.id().catch(() => undefined)) ? '\n이 대화는 개인 계정이 거절했습니다. 새 대화를 열고 bhop 패널의 「지난 대화 이어 쓰기」를 눌러 주십시오.' : ''}\n모드: ${labelOf(m)}${on_ ? '' : ' (켜면 적용)'}\n서브에이전트 모델: ${picked === null ? '그대로' : modelName(picked)}\nbaze.md: ${rulesText(info)} (${info.common ?? '?'})` }
     }
-    return { text: '사용법: /bhop on | off | mode | model | scan | refactor | bugs | tests | docs | map | forget | status | panel' }
+    return { text: `${arg === 'help' ? '' : `bhop: ${oneLine(arg)}은(는) 없는 명령입니다.\n`}${HELP}` }
   })
 
   // One item in the footer under the prompt, beside the engine's own labels;
@@ -1093,6 +1125,7 @@ export const register: Register = on => {
                 <Text>예상 {s.low}~{s.high}크레딧{b === null ? '' : ` (남은 ${fmt(b)})`}</Text>
                 {(s.known ?? 0) > 0 && <Text size="caption" dimColor>지난번에 아님으로 판정한 {s.known}개는 다시 찾지 않습니다. (--fresh로 다시 찾기)</Text>}
                 {s.blocked + s.large > 0 && <Text size="caption" dimColor>제외: 차단 경로 {s.blocked}개, 너무 큰 파일 {s.large}개</Text>}
+                {(s.added ?? 0) > 0 && <Text size="caption" dimColor>git에 추가하지 않은 새 파일 {s.added}개는 읽지 않습니다. (git add를 하면 읽습니다)</Text>}
                 <Text color="warning">시작하면 이 코드가 Ajou 게이트웨이로 전송됩니다.</Text>
               </Box>
             )}

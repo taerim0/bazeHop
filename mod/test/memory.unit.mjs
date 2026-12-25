@@ -16,6 +16,16 @@ test('the list at the end of a report is read, and nothing else', () => {
   assert.equal(parseVerdicts(`"${LIST_TITLE}"은 비워 둡니다.\n- #1 이유`, 3), undefined)
 })
 
+test('the list is read in the other shapes main gives it', () => {
+  const read = (rows, title = `### ${LIST_TITLE}`) => [...(parseVerdicts(`${title}\n${rows}`, 6) ?? [])]
+  assert.deepEqual(read('1. #2 의도됨\n2. #5 막음'), [[2, '의도됨'], [5, '막음']])
+  assert.deepEqual(read('- 후보 #3: 의도됨\n- 2번 의도됨\n- **후보 4번** — 막음'), [[3, '의도됨'], [2, '의도됨'], [4, '막음']])
+  assert.deepEqual(read('| 번호 | 파일 | 이유 |\n|---|---|---|\n| #1 | src/a.ts | 의도됨 |\n| 2 | b.ts | 막음 |'), [[1, 'src/a.ts · 의도됨'], [2, 'b.ts · 막음']])
+  for (const title of [`### 6. ${LIST_TITLE}`, `## ${LIST_TITLE} (2개)`, `**${LIST_TITLE}(2)**`]) assert.deepEqual(read('- #1 이유', title), [[1, '이유']], title)
+  // A number that names no candidate.
+  assert.deepEqual(read('1. 이유만 있음\n- 2번째 줄이 틀림\n- 3개 모두 확인함'), [])
+})
+
 test('a judgement holds while every file it rests on is as it was', () => {
   const d = kept({ sums: { 'src/a.ts': 'x1', 'src/b.ts': 'y1' } })
   const sums = (a, b) => new Map([['src/a.ts', a], ...(b ? [['src/b.ts', b]] : [])])

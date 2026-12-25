@@ -469,6 +469,32 @@ test('/bhop mode refuses a name it does not know', async ($, on) => {
   expect(seen.saved).toBeUndefined()
 })
 
+test('/bhop mode says the mode, and takes the names on the screen', async ($, on) => {
+  const seen = engine(on, { key: 'K' })
+  const bhop = async (args: string) => (await $.command.run({ command: 'bhop', args })).text
+  expect(await bhop('mode')).toContain('지금 모드: 전부 Ajou')
+  expect(await bhop('mode 서브에이전트만')).toContain('하나로 정해지지')
+  expect(seen.saved).toBeUndefined()
+  await bhop('mode 알아서')
+  expect(seen.saved).toBe('subagents-auto')
+  await bhop('mode 전부')
+  expect(seen.saved).toBe('ajou-first')
+  expect(await bhop('status')).toContain('모드: 전부 Ajou (켜면 적용)')
+  expect(await bhop('hlep')).toContain('hlep은(는) 없는 명령')
+  expect(await bhop('help')).toContain('/bhop bugs [경로]: 버그 분석')
+})
+
+test('a mistyped analysis says what is wrong, and forgets nothing', async ($, on) => {
+  const seen = engine(on, { key: 'K' })
+  const bhop = async (args: string) => (await $.command.run({ command: 'bhop', args })).text
+  expect(await bhop('scan --chnaged')).toContain('--chnaged은(는) 없는 옵션')
+  expect(await bhop('scan nowhere')).toContain('nowhere을(를) 찾지 못했습니다. 경로를')
+  expect(await bhop('scan --changed main')).toContain('--changed=main처럼')
+  seen.saved = 'kept'
+  expect(await bhop('forget --all')).toContain('아무것도 지우지 않았습니다')
+  expect(seen.saved).toBe('kept')
+})
+
 test('the picker takes the automatic mode', async ($, on) => {
   const seen = engine(on, { key: 'K' })
   const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
@@ -609,7 +635,7 @@ test('--changed refuses what is no commit, and says when nothing changed', async
 
 test('/bhop scan says why it cannot run', async ($, on) => {
   engine(on, { key: 'K' })
-  expect((await $.command.run({ command: 'bhop', args: 'scan' })).text).toContain('소스 파일이 없습니다')
+  expect((await $.command.run({ command: 'bhop', args: 'scan' })).text).toContain('추적하는 파일이 없습니다. 아직 git에 추가하지 않은 새 파일이 2개')
 })
 
 test('the subagent model is picked from what Ajou serves, and saved', async ($, on) => {

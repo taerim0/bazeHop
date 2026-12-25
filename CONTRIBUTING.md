@@ -60,7 +60,7 @@ CI가 PR마다 돌린다. 로컬에서 먼저 돌리려면:
 
 ```sh
 node --test "mod/test/*.unit.mjs"                                  # 단위
-npx -y -p typescript@5.9.3 tsc --noEmit --strict --noUncheckedIndexedAccess --target es2023 --lib es2023,dom mod/hooks/carry.ts mod/hooks/credit.ts mod/hooks/gateway.ts mod/hooks/guard.ts mod/hooks/memory.ts mod/hooks/mode.ts mod/hooks/models.ts mod/hooks/scan.ts mod/hooks/view.ts  # 타입 (엔진 없는 모듈)
+npx -y -p typescript@5.9.3 tsc --noEmit --strict --noUncheckedIndexedAccess --target es2023 --lib es2023,dom $(grep -LE "from '(claude-code|\./(io|run|recall))'" mod/hooks/*.ts)  # 타입 (엔진 없는 모듈)
 claude plugin test mod                                             # UI (아래 줄, 패널, ON 확인)
 CLAUDE_BIN=<Claude Code 2.1.334 이상> node mod/test/e2e.mjs         # 가짜 서버 e2e
 claude plugin validate mod                                         # 모드 검증
@@ -82,4 +82,4 @@ claude plugin validate .                                           # 마켓플�
 
 ## 버전
 
-`mod/.claude-plugin/plugin.json`의 `version`은 마일스톤마다 올린다 (M2 = 0.2.0, M3 = 0.3.0 …). 릴리스 태그는 배포(M5)부터 붙인다.
+`mod/.claude-plugin/plugin.json`의 `version`은 릴리스할 때 올린다. 기능이 늘면 가운데 숫자(0.12.0), 고치기만 했으면 끝 숫자(0.12.1)를 올리고, 병합한 커밋에 `v0.12.1`처럼 태그를 붙여 GitHub 릴리스를 만든다.

@@ -80,19 +80,25 @@ export const restsOn = (file: string, texts: readonly string[], tracked: readonl
 export const askVerdicts = (most?: number): string =>
   `- 보고 끝에 "${LIST_TITLE}"라는 제목을 두고, 읽어 보니 후보의 말이 사실이 아니거나 의도된 것이었던 후보만 \`- #번호 이유\`로 한 줄씩 적습니다. 번호는 후보의 no이고, 이유에는 근거가 된 파일의 경로를 적습니다. bazehop이 이 목록을 저장해 관련 파일이 바뀔 때까지 다시 찾지 않습니다. 확인하지 못한 것과 가능성 있는 것${most === undefined ? '' : `, 맞지만 ${most}개에 들지 못한 것`}은 적지 않습니다. 그런 후보가 없으면 제목도 쓰지 않습니다. 위에서 이미 이유를 적었으면 되풀이하지 말고 여기에만 적습니다.`
 
+/** `- #2 이유`, and what main makes of it: `1. #2 이유`, `- 후보 #2: 이유`, `- 2번 이유`, `- #2, #3 이유`. */
+const LIST_ROW = /^\s*(?:(?:[-*+•]|\d+[.)])\s+)?[*`]*(?:후보\s*)?((?:(?:#\d+번?|\d+번(?=[\s:.,·*`)–—-]))[\s,·*`]*)+)[:.)\s–—-]*(.*)$/
+/** `| #2 | 이유 |`, also without the `#`. */
+const TABLE_ROW = /^\s*\|[\s*`]*(#?\d+번?)[\s*`]*\|\s*(.*)$/
+
 /** The reasons in that list by the candidate's number, or undefined where the report has no list. */
 export function parseVerdicts(report: string, count: number): Map<number, string> | undefined {
   const lines = report.split(/\r?\n/)
   // The title stands alone on its line; a sentence may quote it.
-  const start = lines.findLastIndex(l => l.replace(/[#*_:\s]/g, '') === LIST_TITLE.replace(/\s/g, ''))
+  const start = lines.findLastIndex(l => l.replace(/[#*_:\s]/g, '').replace(/^\d+[.)]/, '').replace(/\(\d+개?\)$/, '') === LIST_TITLE.replace(/\s/g, ''))
   if (start === -1) return undefined
   const found = new Map<number, string>()
   for (const line of lines.slice(start + 1)) {
     if (/^\s*#{1,6}\s/.test(line)) break
-    const m = /^\s*(?:[-*]\s+)?[*`]*((?:#\d+[\s,·*`]*)+)[:.)\s–—-]*(.*)$/.exec(line)
+    const m = LIST_ROW.exec(line) ?? TABLE_ROW.exec(line)
     if (!m) continue
-    for (const [, no] of m[1]!.matchAll(/#(\d+)/g)) {
-      if (Number(no) >= 1 && Number(no) <= count) found.set(Number(no), m[2]!.trim().slice(0, 300))
+    const why = m[2]!.replace(/\s*\|\s*$/, '').replace(/\s*\|\s*/g, ' · ').trim().slice(0, 300)
+    for (const [no] of m[1]!.matchAll(/\d+/g)) {
+      if (Number(no) >= 1 && Number(no) <= count) found.set(Number(no), why)
     }
   }
   return found
