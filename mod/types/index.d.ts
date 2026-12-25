@@ -46,6 +46,20 @@ export type Model = { id: string; name: string; input: number | null; output: nu
 /** What sending a conversation to Ajou for the first time takes; no credits where the model's price is not known. */
 export type FirstCost = { tokens: number; low: number | null; high: number | null }
 
+/** What a new conversation needs to go on with an earlier one of the same project. */
+export type Carry = {
+  /** The session it was made from. */
+  from: string
+  at: number
+  /** That conversation's first request, short, to tell it by. */
+  first: string
+  text: string
+  /** Whether the personal account has refused that conversation. */
+  hasEnded: boolean
+  /** Whether a new conversation was told of it. */
+  isTold: boolean
+}
+
 declare module 'claude-code' {
   interface PluginState {
     bazehop: {
@@ -70,6 +84,8 @@ declare module 'claude-code' {
       lowIn: string | null
       /** The session the personal account did not go on with. */
       endedIn: string | null
+      /** The note an earlier conversation of this project left, if any. */
+      carry: Carry | null
     }
   }
 }

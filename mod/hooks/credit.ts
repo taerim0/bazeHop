@@ -38,10 +38,10 @@ export const isRefilled = (left: number, then: number | null | undefined): boole
 export const MAY_END = '이 대화는 Ajou에서 답을 받은 적이 있어 개인 계정에서 이어지지 않을 수 있습니다. 이어지지 않으면 새 대화를 열어 주십시오.'
 
 export const lowText = (left: string): string =>
-  `Ajou 잔액이 ${left} 남았습니다. 크레딧이 떨어지면 이 대화는 개인 계정에서 이어지지 않을 수 있으니, 지금 마무리하거나 이어 갈 내용을 정리해 주십시오.`
+  `Ajou 잔액이 ${left} 남았습니다. 크레딧이 떨어지면 이 대화는 개인 계정에서 이어지지 않을 수 있으니, 지금 마무리해 주십시오. 떨어지면 새 대화의 bhop 패널에서 이어 쓸 수 있습니다.`
 
 /** In place of the personal account's 403. */
 export const endText = (isAgent: boolean): string =>
   isAgent
     ? 'bhop: 개인 계정이 이 서브에이전트의 요청을 거절했습니다(403). Ajou에서 답을 받은 대화라 이어받지 않는 것으로 보입니다. 같은 일을 새 서브에이전트에 맡겨 주십시오.'
-    : 'bhop: 개인 계정이 이 대화를 거절했습니다(403). Ajou에서 답을 받은 대화라 이어받지 않는 것으로 보입니다. 새 대화를 열면 개인 계정으로 계속할 수 있습니다. Ajou 크레딧이 남아 있으면 /bhop on으로 이 대화를 이어 갈 수 있습니다.'
+    : 'bhop: 개인 계정이 이 대화를 거절했습니다(403). Ajou에서 답을 받은 대화라 이어받지 않는 것으로 보입니다. 새 대화를 열면 개인 계정으로 계속할 수 있습니다. bhop 패널의 「지난 대화 이어 쓰기」가 이 대화의 내용을 입력창에 옮겨 줍니다. Ajou 크레딧이 남아 있으면 /bhop on으로 이 대화를 이어 갈 수 있습니다.'

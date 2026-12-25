@@ -19,7 +19,7 @@ import {
   whyBlocked,
 } from './io'
 import { costText, findModel, firstCost, type FirstCost, modelName, parseModelId, parseModels, priceText, takesPick, type Model } from './models'
-import { agentOf, DEFAULT_MODE, goesToAjou, guideChange, mainStaysPersonal, MODES, parseMode, READER, READER_TYPE, startsClean, type Mode } from './mode'
+import { agentOf, DEFAULT_MODE, goesToAjou, guideChange, mainStaysPersonal, MODES, parseMode, READER, READER_TYPE, startsClean, type Mode, isGuide } from './mode'
 import { isKind, KINDS, oneLine, parseArgs, SCAN_TYPES, type ScanKind } from './scan'
 import {
   addScanner,
@@ -41,6 +41,7 @@ import {
   takeReport,
 } from './run'
 import { markAsked, takeVerdicts } from './recall'
+import { type Carry, carryKey, carryNote, parseCarry } from './carry'
 import { addMet, endText, isLow, isRefilled, lowText, MAY_END, parseMet } from './credit'
 import { daysToReset, isWide, MONTHLY, percentLeft, perDay, RING, ringSvg } from './view'
 import type { Route, RulesInfo, Switch } from '../types'
@@ -73,6 +74,8 @@ const confirmCost = atom({ plugin: 'bazehop', key: 'confirmCost' } as const, nul
 /** The conversation whose credits were last found low, and the one the personal account refused. */
 const lowIn = atom({ plugin: 'bazehop', key: 'lowIn' } as const, null as string | null)
 const endedIn = atom({ plugin: 'bazehop', key: 'endedIn' } as const, null as string | null)
+/** The note an earlier conversation of this project left, if any. */
+const carry = atom({ plugin: 'bazehop', key: 'carry' } as const, null as Carry | null)
 
 type BazeMd = { text?: string; isRefused: boolean }
 
@@ -177,6 +180,66 @@ async function hasMet($: $): Promise<boolean> {
   }
 }
 
+/** Leaves a note for a new conversation to go on from. A failure costs only that. */
+async function leaveCarry($: $, hasEnded: boolean): Promise<void> {
+  try {
+    const [from, root, at] = await Promise.all([$.session.id(), $.session.root(), $.clock.now()])
+    const [rows, hits] = await Promise.all([$.session.messages(), blockedSoFar($)])
+    // The engine keeps our own word on a refusal as if it were an answer.
+    const note = carryNote(rows.filter(r => !isGuide(r.text) && !r.text.includes(endText(false))), root, hits.length > 0)
+    if (note) await $.store.set(carryKey(root), { from, at, ...note, hasEnded, isTold: false } satisfies Carry)
+  } catch {
+    // no note: the earlier conversation can still be read
+  }
+}
+
+/** Reads the note of another conversation of this project; null where there is none. */
+async function refreshCarry($: $): Promise<Carry | null> {
+  try {
+    const [id, root, now] = await Promise.all([$.session.id(), $.session.root(), $.clock.now()])
+    const found = parseCarry(await $.store.get(carryKey(root)), now)
+    const left = found?.from === id ? null : found
+    await update($, carry, () => left)
+    return left
+  } catch {
+    return null
+  }
+}
+
+/** Tells a new conversation, once, that one that was refused left a note. */
+async function tellCarry($: $): Promise<void> {
+  const left = await refreshCarry($)
+  if (!left?.hasEnded || left.isTold) return
+  $.ui.toast(`bhop: 끊긴 지난 대화(${left.first})를 이어 쓸 수 있습니다. bhop 패널에서 「지난 대화 이어 쓰기」를 눌러 주십시오.`)
+  try {
+    await $.store.set(carryKey(await $.session.root()), { ...left, isTold: true } satisfies Carry)
+  } catch {
+    // told again next time
+  }
+}
+
+async function dropCarry($: $): Promise<void> {
+  await update($, carry, () => null)
+  try {
+    await $.store.delete(carryKey(await $.session.root()))
+  } catch {
+    // it goes with its age
+  }
+}
+
+/** Puts the note in the prompt box, after what is there. The person sends it. */
+async function useCarry($: $): Promise<void> {
+  const left = await read($, carry)
+  if (!left) return
+  const { isFilled } = await $.prompt.fill({ text: left.text, mode: 'append' }).catch(() => ({ isFilled: false }))
+  if (!isFilled) {
+    $.ui.toast('bhop: 입력창에 넣지 못했습니다. 열린 확인 창이 있으면 닫고 다시 눌러 주십시오.')
+    return
+  }
+  await dropCarry($)
+  $.ui.toast('bhop: 지난 대화의 내용을 입력창에 넣었습니다. 읽어 보고 보내 주십시오.')
+}
+
 /** Says once a conversation that its credits are about to end. */
 async function warnLow($: $, left: number): Promise<void> {
   if (!(await read($, isOn)) || mainStaysPersonal(await read($, mode)) || (await read($, route)).kind !== 'ajou') return
@@ -190,6 +253,7 @@ async function warnLow($: $, left: number): Promise<void> {
   }
   if (told || !(await hasMet($))) return
   await update($, lowIn, () => id)
+  await leaveCarry($, false)
   $.ui.toast(`bhop: ${lowText(fmt(left))}`)
 }
 
@@ -232,6 +296,9 @@ async function beginTurn($: $): Promise<void> {
 async function endTurn($: $): Promise<void> {
   const left = await read($, balance)
   if (turnFrom !== null && left !== null) lastSpent = Math.max(0, turnFrom - left)
+  // Near the end, each turn's may be the last; a refused one has left its own.
+  const id = await $.session.id().catch(() => undefined)
+  if (id !== undefined && (await read($, lowIn)) === id && (await read($, endedIn)) !== id) await leaveCarry($, false)
 }
 
 async function refreshBalance($: $) {
@@ -476,7 +543,7 @@ async function pickModel($: $, value: string) {
 }
 
 async function openPane($: $) {
-  await Promise.all([refreshRules($), refreshBalance($), refreshModels($)])
+  await Promise.all([refreshRules($), refreshBalance($), refreshModels($), refreshCarry($)])
   await $.ui.open({ id: PANE, title: 'bazehop' })
 }
 
@@ -538,6 +605,7 @@ async function endOf($: $, status: number, agent: string | undefined): Promise<s
   if (!(await hasMet($))) return undefined
   const id = await $.session.id().catch(() => null)
   await update($, endedIn, () => id)
+  await leaveCarry($, true)
   return endText(false)
 }
 
@@ -571,6 +639,7 @@ export const register: Register = on => {
     $.ui.status(undefined) // the footer item replaced the status line
     const started = await next(e)
     void refreshRules($)
+    void tellCarry($)
     // While on, the session keeps its own mode: another session may have saved
     // one that sends the main conversation, which this one never agreed to.
     if (!(await read($, isOn))) {
@@ -666,6 +735,7 @@ export const register: Register = on => {
     const isMainOnAjou = on_ && r.kind === 'ajou' && !mainStaysPersonal(m)
     const hasEnded = !isMainOnAjou && (await read($, endedIn)) === here
     const isNearEnd = isMainOnAjou && b !== null && (await read($, lowIn)) === here
+    const left = await read($, carry)
     const days = daysToReset(now)
     const pct = b === null ? 0 : percentLeft(b)
     const { dot, color } = dotOf(on_, r)
@@ -814,7 +884,19 @@ export const register: Register = on => {
         {(hasEnded || isNearEnd) && (
           <Box key="end" flexDirection="column" marginBottom={1}>
             <Text bold>⚠ {hasEnded ? '새 대화가 필요합니다' : '크레딧이 얼마 남지 않았습니다'}</Text>
-            <Text>{hasEnded ? 'Ajou에서 답을 받은 대화라 개인 계정이 이어받지 않는 것으로 보입니다. 새 대화를 열면 개인 계정으로 계속할 수 있습니다.' : lowText(fmt(b ?? 0))}</Text>
+            <Text>{hasEnded ? 'Ajou에서 답을 받은 대화라 개인 계정이 이어받지 않는 것으로 보입니다. 새 대화를 열고 bhop 패널에서 「지난 대화 이어 쓰기」를 누르면 개인 계정으로 계속할 수 있습니다.' : lowText(fmt(b ?? 0))}</Text>
+          </Box>
+        )}
+        {left && left.from !== here && !hasEnded && (
+          <Box key="carry" flexDirection="column" marginBottom={1} paddingX={1} borderStyle="round" borderColor="promptBorder">
+            <Text weight="semibold">지난 대화 이어 쓰기</Text>
+            <Text>{left.first}</Text>
+            <Text size="caption" dimColor>그 대화의 요청, 마지막 답, 고친 파일 목록을 입력창에 넣습니다. 보내기 전에 읽고 고칠 수 있습니다.</Text>
+            {isMainOnAjou && <Text size="caption" color="warning">보내면 이 내용이 Ajou 게이트웨이로 전송됩니다.</Text>}
+            <Box marginTop={1} flexDirection="row" columnGap={1}>
+              <Button key="carry-use" variant="primary" label="입력창에 넣기" onPress={() => useCarry($)} />
+              <Button key="carry-drop" label="지우기" onPress={() => dropCarry($)} />
+            </Box>
           </Box>
         )}
         {s && (
