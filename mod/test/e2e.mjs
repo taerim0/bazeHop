@@ -54,6 +54,16 @@ function server(name, answer) {
     req.on('data', d => (body += d))
     req.on('end', () => {
       if (req.url.includes('/credits')) {
+        // `keyEnds`: the key is refused once a request was.
+        if (answer.keyEnds && log.length) {
+          res.writeHead(answer.keyEnds, { 'content-type': 'application/json' })
+          return res.end(JSON.stringify({ detail: { data: { reason: 'expired' } } }))
+        }
+        // Empty from the first refusal on, not before: ON looks at the balance.
+        if (answer.balance === 0 && !log.length) {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          return res.end(JSON.stringify({ total: { remaining: 1000 } }))
+        }
         res.writeHead(200, { 'content-type': 'application/json' })
         return res.end(JSON.stringify({ total: { remaining: (answer.recovers && log.length ? 5000 : answer.balance) ?? 5000 } }))
       }
@@ -67,8 +77,11 @@ function server(name, answer) {
         return res.end('{"input_tokens":1,"data":[]}')
       }
       log.push({ url: req.url, headers: req.headers, body })
+      if (answer.drops) return req.socket.destroy()
+      // `waits`: how long the first request goes without an answer, in ms.
+      if (answer.waits && log.length === 1) return setTimeout(() => sse(res, `FROM_${name}`), answer.waits)
       // `refuses`: which bodies the account does not go on with; `endsAfter`: how many answers the credits last.
-      const own = answer.refuses?.(body) ? 403 : answer.endsAfter !== undefined && log.length > answer.endsAfter ? 402 : answer.status
+      const own = answer.statusOf ? answer.statusOf(log.length) : answer.refuses?.(body) ? 403 : answer.endsAfter !== undefined && log.length > answer.endsAfter ? 402 : answer.status
       const status = answer.recovers && log.length > 1 ? 200 : (own ?? 200)
       if (status !== 200) {
         res.writeHead(status, { 'content-type': 'application/json' })
@@ -417,14 +430,16 @@ job(async () => {
     check('end of a subagent: main goes on', r.results.at(-1) === 'FROM_personal', JSON.stringify(r.results))
   })
 })
-// 3b. 401, 403: the key is refused, so nothing more goes to Ajou until ON is pressed again
+// 3b. 401, 403: the key is refused, so nothing more goes to Ajou until it is good again.
+// The 401 one still reads the balance, so ON is let through; the 403 one does not.
 for (const status of [401, 403]) {
   job(async () => {
-    const r = await scenario(`${status}`, { status }, ['/bhop on', 'one', 'two', '/bhop status', '/bhop off', '/bhop on', 'three'])
+    const r = await scenario(`${status}`, { status, keyEnds: status === 403 && 403 }, ['/bhop on', 'one', 'two', '/bhop status', '/bhop off', '/bhop on', 'three'])
     const [first, second, said, last] = [r.results[1], r.results[2], r.results[3] ?? '', r.results[6]]
     check(`${status}: every prompt is answered by personal`, [first, second, last].every(a => a === 'FROM_personal'), JSON.stringify(r.results))
-    check(`${status}: gateway tried once, and once more after ON again`, r.gw.length === 2 && r.gw[1].body.includes('three'), `${r.gw.length} requests`)
-    check(`${status}: the person is told of the key`, said.includes(`키 오류 ${status}`) && r.toasts.some(t => t.includes(`거절되어(${status})`)), JSON.stringify([said, r.toasts]))
+    if (status === 401) check('401: gateway tried once, and once more after ON again', r.gw.length === 2 && r.gw[1].body.includes('three'), `${r.gw.length} requests`)
+    else check('403: gateway tried once, and ON again is refused', r.gw.length === 1 && String(r.results[5]).includes('키를 거절했습니다(403'), `${r.gw.length} requests ${r.results[5]}`)
+    check(`${status}: the person is told of the key`, said.includes(`키 오류 ${status}`) && r.toasts.some(t => t.includes(`거절되어(${status}`)), JSON.stringify([said, r.toasts]))
     check(`${status}: personal never gets baze.md`, r.personal.length > 0 && r.personal.every(q => !q.body.includes(COMMON_RULE) && !q.body.includes(PROJECT_RULE)))
   })
 }
@@ -433,7 +448,40 @@ job(async () => {
   const r = await scenario('404', { status: 404 }, ['/bhop on', 'one', 'two', '/bhop status'])
   check('404: answered by personal', r.results[1] === 'FROM_personal' && r.results[2] === 'FROM_personal', JSON.stringify(r.results))
   check('404: the next request tries Ajou again', r.gw.length === 2 && r.gw[1].body.includes('two'), `${r.gw.length} requests`)
-  check('404: still ON for Ajou', /ON · Ajou/.test(r.results[3] ?? ''), r.results[3])
+  check('404: the status says the model goes personal', /ON · 개인 \(Ajou에서 .+ 사용 불가\)/.test(r.results[3] ?? ''), r.results[3])
+  check('404: told once', r.toasts.filter(t => t.includes('모델을 쓸 수 없어(404)')).length === 1, JSON.stringify(r.toasts))
+})
+// 3d. 403 with a key that still reads the balance is about the model, not the key
+job(async () => {
+  const r = await scenario('403 open', { statusOf: n => (n === 1 ? 403 : 200) }, ['/bhop on', 'one', 'two', '/bhop status'])
+  check('403 with a good key: that request alone goes personal', r.results[1] === 'FROM_personal' && r.results[2] === 'FROM_ajou', JSON.stringify(r.results))
+  check('403 with a good key: the status follows', /ON · Ajou/.test(r.results[3] ?? '') && !r.toasts.some(t => t.includes('키가 거절')), r.results[3])
+  const k = await scenario('401 reason', { status: 401, keyEnds: 401 }, ['/bhop on', 'one', 'two'])
+  check('401: says why the key was refused', k.gw.length === 1 && k.toasts.some(t => t.includes('거절되어(401, 만료된 키)')), JSON.stringify(k.toasts))
+})
+// 3e. Ajou keeps failing: a conversation it has not answered goes personal, another waits
+job(async () => {
+  for (const [name, answer, word] of [['503', { status: 503 }, '오류를 냅니다(503)'], ['dropped', { drops: true }, '연결하지 못하고']]) {
+    job(async () => {
+      const r = await scenario(name, answer, ['/bhop on', 'one', 'two'])
+      check(`${name}: goes personal after three tries, then at once`, r.results[1] === 'FROM_personal' && r.results[2] === 'FROM_personal' && r.gw.length === 4, `${r.gw.length} requests ${JSON.stringify(r.results)}`)
+      check(`${name}: told once`, r.toasts.filter(t => t.includes(word)).length === 1 && r.toasts.some(t => t.includes('개인 계정으로 보냅니다')), JSON.stringify(r.toasts))
+      check(`${name}: personal never gets baze.md`, r.personal.length > 0 && r.personal.every(q => !q.body.includes(COMMON_RULE)))
+    })
+  }
+  job(async () => {
+    const r = await scenario('503 later', { statusOf: n => (n > 1 && n < 6 ? 503 : 200) }, ['/bhop on', 'one', 'two'])
+    check('503 in a conversation Ajou answered: waits for Ajou', r.results[2] === 'FROM_ajou' && r.personal.length === 0, JSON.stringify(r.results))
+    check('503 in a conversation Ajou answered: told once', r.toasts.filter(t => t.includes('자동으로 넘기지 않습니다')).length === 1, JSON.stringify(r.toasts))
+  })
+  const r = await scenario('slow', { waits: 32_000 }, ['/bhop on', 'one'])
+  check('slow: told, and the answer still comes', r.results[1] === 'FROM_ajou' && r.toasts.filter(t => t.includes('30초 넘게')).length === 1, JSON.stringify([r.results, r.toasts]))
+})
+// 3f. several refused at once
+job(async () => {
+  const spawns = [1, 2, 3, 4].map(n => ({ description: `probe ${n}`, prompt: `${AGENT_TASK} ${n}`, subagent_type: 'general-purpose' }))
+  const r = await scenario('402 at once', { status: 402, balance: 0 }, ['/bhop mode subagents', '/bhop on', MAIN_SECRET, 'x'], { spawns }, {}, p => p.filter(q => q.headers['x-claude-code-agent-id']).length >= 4)
+  check('402 of several agents at once: told once', r.gw.length > 0 && r.toasts.filter(t => t.includes('소진되어')).length === 1, `${r.gw.length} requests ${JSON.stringify(r.toasts)}`)
 })
 // 4. 400 (filter): not handed to personal
 job(async () => {

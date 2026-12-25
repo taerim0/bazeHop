@@ -3,9 +3,12 @@ export type Route =
   | { kind: 'ajou' }
   /** `left`: the balance last read before Ajou refused. */
   | { kind: 'exhausted'; at: number; left?: number | null }
-  | { kind: 'key-error'; status: number }
+  /** `isOpen`: the balance could be read all the same, so reading it again proves nothing. */
+  | { kind: 'key-error'; status: number; isOpen?: boolean }
   /** `label`: what is missing, in a few words. */
   | { kind: 'no-key'; label: string }
+  /** For show only: the route is `ajou`, but it does not serve main's model. */
+  | { kind: 'unserved'; model: string }
 
 /** One line of the recent-switch log the pane shows. */
 export type Switch = { at: number; text: string }
@@ -67,6 +70,8 @@ declare module 'claude-code' {
       isOn: boolean
       route: Route
       balance: number | null
+      /** Main's model, where Ajou does not serve it: those requests go personal. */
+      unserved: string | null
       connectorTools: string[]
       switches: Switch[]
       rules: RulesInfo | null

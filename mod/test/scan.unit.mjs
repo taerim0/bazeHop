@@ -113,7 +113,9 @@ test('the estimate covers the real runs of the other kinds', () => {
 
 test('a refused scan says what was refused', () => {
   assert.match(refusalText(402), /소진/)
-  for (const status of [401, 403]) assert.equal(refusalText(status), `Ajou 키 오류 ${status}`)
+  assert.equal(refusalText(401), 'Ajou 키 오류 401')
+  // A 403 may be about the model or the address too.
+  assert.match(refusalText(403), /거절함\(403\)/)
   assert.match(refusalText(404), /모델.*404/)
   assert.doesNotMatch(refusalText(404), /키/)
 })

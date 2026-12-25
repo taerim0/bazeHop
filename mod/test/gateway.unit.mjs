@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
-import { bazeRules, connectorLabel, connectorsUsed, gatewayBody, gatewayHeaders, isConnector, PRIVATE_LABEL, RULES_MAX, stripPrivate, isAjouHost } from '../hooks/gateway.ts'
+import { bazeRules, connectorLabel, connectorsUsed, gatewayBody, gatewayHeaders, isConnector, PRIVATE_LABEL, RULES_MAX, stripPrivate, isAjouHost, modelOf } from '../hooks/gateway.ts'
 
 const END = '</' + 'system-reminder>'
 const reminder = [
@@ -232,4 +232,11 @@ test('with no project folder known, only the own files themselves are cut', () =
 test('the key goes to BAZE over https or to this machine, nowhere else', () => {
   for (const host of ['https://factchat-cloud.mindlogic.ai', 'https://api.baze.co', 'http://127.0.0.1:8080', 'http://localhost:1', 'http://[::1]:1']) assert.ok(isAjouHost(host), host)
   for (const host of ['http://api.baze.co', 'https://evil.test', 'https://api.baze.co.evil.test', 'https://api.baze.co@evil.test', 'https://notbaze.co', 'http://localhost.evil.test', 'https://evil.test/#api.baze.co', 'file://localhost/x', 'api.baze.co', '']) assert.ok(!isAjouHost(host), host)
+})
+
+test("a request's model is its own, not one spoken of in a text", () => {
+  const said = [{ role: 'user', content: 'say "model":"x"' }]
+  assert.equal(modelOf(JSON.stringify({ messages: said, model: 'claude-opus-5-6' })), 'claude-opus-5-6')
+  assert.equal(modelOf(JSON.stringify({ messages: said })), undefined)
+  assert.equal(modelOf(undefined), undefined)
 })
