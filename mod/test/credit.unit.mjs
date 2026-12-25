@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { addMet, isLow, isRefilled, LOW_FLOOR, MET_FOR_MS, MET_MAX, parseMet, REFILL } from '../hooks/credit.ts'
+import { addMet, isLow, isRefilled, LOW_FLOOR, markOf, MET_FOR_MS, MET_MAX, parseMet, REFILL } from '../hooks/credit.ts'
 
 test('the conversations Ajou answered are kept once each, the newest, and not for good', () => {
   assert.deepEqual(addMet([{ id: 'a', at: 1 }], 'a', 5), [{ id: 'a', at: 5 }])
@@ -11,6 +11,14 @@ test('the conversations Ajou answered are kept once each, the newest, and not fo
   const many = Array.from({ length: MET_MAX }, (_, i) => ({ id: `s${i}`, at: 1 }))
   assert.equal(addMet(many, 'new', 2).length, MET_MAX)
   assert.equal(addMet(many, 'new', 2).at(-1).id, 'new')
+})
+
+test('a copy of a conversation has its mark, another that begins alike has not', () => {
+  const rows = [{ role: 'user', text: 'hi' }, { role: 'assistant', text: '' }, { role: 'assistant', text: '안녕하세요' }]
+  assert.equal(markOf(rows.slice(0, 2)), undefined)
+  assert.equal(markOf([...rows, { role: 'user', text: 'more' }]), markOf(rows))
+  assert.notEqual(markOf([rows[0], { role: 'assistant', text: '안녕!' }]), markOf(rows))
+  assert.equal(addMet([{ id: 'a', at: 1, mark: 'm' }], 'a', 5)[0].mark, 'm')
 })
 
 test('a store of another shape is no list', () => {

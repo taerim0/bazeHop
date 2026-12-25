@@ -21,6 +21,26 @@ export const DEFAULT_BLOCK = [
   '_netrc',
   '.pypirc',
   '.git-credentials',
+  '*.ppk',
+  '*.p8',
+  '*.jks',
+  '*.keystore',
+  '*.kdbx',
+  'id_ecdsa*',
+  'id_dsa*',
+  '.pgpass',
+  '.htpasswd',
+  '.vault-token',
+  '.dockercfg',
+  'credentials.json',
+  'client_secret*.json',
+  'service-account*.json',
+  'service_account*.json',
+  // Streamlit's, in `.streamlit`.
+  'secrets.toml',
+  '.bash_history',
+  '.zsh_history',
+  'ConsoleHost_history.txt',
   '~/.ssh',
   '~/.aws',
   '~/.kube',
@@ -28,6 +48,12 @@ export const DEFAULT_BLOCK = [
   '~/.docker/config.json',
   '~/.config/gh',
   '~/AppData/Roaming/GitHub CLI',
+  '~/.azure',
+  '~/.config/gcloud',
+  '~/AppData/Roaming/gcloud',
+  '~/.cargo/credentials.toml',
+  '~/.codex/auth.json',
+  '~/.gemini/oauth_creds.json',
   '~/.baze',
   '~/.bhop/blocked',
   // Not all of ~/.claude: the engine keeps long tool results there for main to read again.
@@ -39,18 +65,20 @@ export const DEFAULT_BLOCK = [
 
 /**
  * A path and what is under it (`prefix`), the same under a home folder that is
- * not known (`tail`), the `memory` folder of each project in `projects`, or any
- * file whose name matches. `path` is the place in its own case, to look up on
+ * not known (`tail`), the `memory` folder of each project in `projects`, what a
+ * path with wildcards matches and what is under it (`glob`, spelled out in
+ * `pattern`), or any file whose name matches. `path` is the place in its own case, to look up on
  * the disk.
  */
 export type Rule =
   | { src: string; prefix: string; path?: string }
   | { src: string; tail: string }
   | { src: string; projects: string; path?: string }
+  | { src: string; glob: RegExp; pattern: string }
   | { src: string; name: RegExp }
 
-/** The rules, and what the paths they judge are relative to. */
-export type Block = { rules: Rule[]; home?: string; root?: string }
+/** The rules, and what the paths they judge are relative to. `isGarbled`: a line is in an encoding not read here, and closes nothing. */
+export type Block = { rules: Rule[]; home?: string; root?: string; isGarbled?: boolean }
 
 /** One case and one Unicode form: macOS may hand out a name with its Hangul taken apart. */
 const fold = (s: string) => s.toLowerCase().normalize('NFC')
@@ -110,27 +138,63 @@ export function outsideRoot(tool: string, input: Record<string, unknown>, root: 
   return keys.map(k => input[k]).find((v): v is string => typeof v === 'string' && v !== '' && !isInside(v, root))
 }
 
+/** A file's text, in UTF-8 or UTF-16. By hand: the engine's TextDecoder knows UTF-8 alone. */
+export function decodeText(base64: string): string {
+  const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0))
+  const isLittle = bytes[0] === 0xff && bytes[1] === 0xfe
+  if (!isLittle && !(bytes[0] === 0xfe && bytes[1] === 0xff)) return new TextDecoder().decode(bytes)
+  const [low, high] = isLittle ? [0, 1] : [1, 0]
+  let text = ''
+  for (let i = 2; i + 1 < bytes.length; i += 2) text += String.fromCharCode(bytes[i + low]! | (bytes[i + high]! << 8))
+  return text
+}
+
+/** What a line of `~/.bhop/blocked` names: quotes and a trailing `# note` are none of it. A name may hold ` #` too, so both count. */
+function namesIn(raw: string): string[] {
+  const line = raw.replace(/^\uFEFF/, '').trim()
+  if (!line || line.startsWith('#')) return []
+  const quoted = /^(["'])(.+?)\1(?:\s+#.*)?$/.exec(line)
+  if (quoted) return [quoted[2]!.trim()]
+  return [...new Set([line, line.replace(/\s+#.*$/, '')])]
+}
+
+/** The rule for a path with wildcards. As in .gitignore, `**` is any folders and `*` stays within a name. */
+function globRule(src: string, line: string, at: { home?: string; root?: string }): Rule {
+  const full = resolvePath(line, at)
+  const isWhole = /^(?:\/|[a-z]:)/.test(full)
+  const pattern = isWhole ? full : norm(line).replace(/^(?:~|\.)\//, '')
+  const parts = pattern.split('/').filter((part, i, all) => !(part === '**' && all[i - 1] === '**'))
+  const re = parts.map((part, i) => {
+    const end = i === parts.length - 1
+    if (part === '**') return end ? '.*' : '(?:[^/]+/)*'
+    return part.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*+/g, '[^/]*').replace(/\?/g, '[^/]') + (end ? '' : '/')
+  })
+  return { src, glob: new RegExp(`${isWhole ? '^' : '(?:^|/)'}${re.join('')}(?:/|$)`), pattern }
+}
+
 /**
  * Rules from DEFAULT_BLOCK and the lines of `~/.bhop/blocked` (`#` comments). A
  * line with a relative path is one of the project, whichever that is.
  */
 export function parseRules(extra: string | undefined, home: string | undefined, root?: string): Block {
-  const lines = [...DEFAULT_BLOCK, ...(extra ?? '').split(/\r?\n/)]
+  const lines = [...DEFAULT_BLOCK, ...(extra ?? '').split(/\r?\n/).flatMap(namesIn)]
   const rules: Rule[] = []
-  for (const raw of lines) {
-    const src = raw.trim()
-    if (!src || src.startsWith('#')) continue
+  for (const src of lines) {
     if (src.includes('/') || src.includes('\\')) {
-      const prefix = resolvePath(src, { home, root })
-      if (/^(?:\/|[a-z]:)/.test(prefix)) rules.push({ src, prefix, path: foldPath(src, { home, root }) })
-      else rules.push({ src, tail: `/${norm(src).replace(/^(?:~|\.)\//, '')}` })
+      // `docs/**` and `docs/*` are the folder.
+      const line = src.replace(/(?<=[^\\/*])(?:[\\/]\*{1,2})+[\\/]?$/, '')
+      const prefix = resolvePath(line, { home, root })
+      // `\\?\` begins a long Windows path, no wildcard.
+      if (/[*?]/.test(line.replace(/^\\\\\?\\/, ''))) rules.push(globRule(src, line, { home, root }))
+      else if (/^(?:\/|[a-z]:)/.test(prefix)) rules.push({ src, prefix, path: foldPath(line, { home, root }) })
+      else rules.push({ src, tail: `/${norm(line).replace(/^(?:~|\.)\//, '')}` })
     } else {
       const re = fold(src).replace(/[.+^${}()|[\]]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')
       rules.push({ src, name: new RegExp(`^${re}$`) })
     }
   }
   rules.push(memoryRule('~/.claude', '~/.claude', { home, root }))
-  return { rules, home, root }
+  return { rules, home, root, isGarbled: extra?.includes('\uFFFD') ?? false }
 }
 
 /** What Claude noted of each project, in the Claude folder `dir`. */
@@ -177,6 +241,7 @@ const isProjectName = (path: string) => /\/(?:claude\.md|rules)$/.test(path)
 
 /** Whether the resolved path `p` is, or is under, what a rule closes by its place. */
 function isUnder(p: string, r: Exclude<Rule, { name: RegExp }>, root: string | undefined): boolean {
+  if ('glob' in r) return r.glob.test(p)
   if ('prefix' in r) return p === r.prefix || p.startsWith(`${r.prefix}/`)
   if ('projects' in r) return p.startsWith(`${r.projects}/`) && /^[^/]+\/memory(?:\/|$)/.test(p.slice(r.projects.length + 1))
   if (!`/${p}/`.includes(`${r.tail}/`)) return false
@@ -210,6 +275,8 @@ function blockedGlob(word: string, block: Block): string | undefined {
     if (!('name' in r)) continue
     const isKind = r.src.startsWith('*.')
     if (plain(isKind ? base.slice(dot + 1) : base).length < 2) continue
+    // `*.json` is after JSON files, not after `credentials.json`.
+    if (!isKind && !r.src.startsWith('.') && dot > 0 && plain(base.slice(0, dot)).length < 2) continue
     const stem = dot > 0 ? plain(base.slice(0, dot)) || 'x' : 'x'
     const sample = fold(isKind ? stem + r.src.slice(1) : r.src).replace(/[*?]/g, 'x')
     if (re.test(sample)) return r.src
@@ -281,6 +348,22 @@ function spells(text: string, prefix: string): boolean {
 const anyCase = (src: string) => src.replace(/[\s,[\]{}!]/g, '?').replace(/[a-z]/gi, c => `[${c.toLowerCase()}${c.toUpperCase()}]`)
 
 /**
+ * What of a rule's `pattern` to leave out of a search in `base`. The search sees
+ * paths from the project or whole ones, so a pattern that begins above the
+ * project goes by each of its ends.
+ */
+function searchGlobs(pattern: string, base: string, root: string | undefined): string[] {
+  const parts = pattern.split('/')
+  const from = parts.findIndex(p => /[*?]/.test(p))
+  const above = parts.slice(0, from).join('/')
+  const isNear = !/^(?:\/|[a-z]:)/.test(pattern) || `${above}/`.startsWith(`${base}/`) || `${base}/`.startsWith(`${above}/`)
+  if (!isNear) return []
+  const rest = parts.slice(from)
+  if (root === undefined || !`${root}/`.startsWith(`${above}/`)) return [[...parts.slice(Math.max(0, from - 1), from).filter(Boolean), ...rest].join('/')]
+  return above === root ? [rest.join('/')] : rest.map((_, i) => rest.slice(i).join('/')).filter(g => /[^*?/]/.test(g))
+}
+
+/**
  * The `glob` a Grep runs with so that a search of a whole folder leaves blocked
  * files out. The exclusions go last: the last glob that matches a file decides,
  * and one naming a file finds it even when git ignores it.
@@ -302,6 +385,10 @@ export function grepGlob(input: Input, block: Block): string {
       if (`${r.projects}/`.startsWith(`${base}/`) || base.startsWith(`${r.projects}/`)) out.push(`!**/${anyCase('projects')}/*/${anyCase('memory')}`)
       continue
     }
+    if ('glob' in r) {
+      for (const glob of searchGlobs(r.pattern, base, root)) leaveOut('**/', glob)
+      continue
+    }
     if ('prefix' in r && !r.prefix.startsWith(`${base}/`)) continue
     const path = 'tail' in r ? r.tail : r.prefix
     const dir = path.slice(0, path.lastIndexOf('/'))
@@ -318,7 +405,11 @@ export function grepGlob(input: Input, block: Block): string {
  * or a search of a whole folder (`grep -r`) still gets by.
  */
 function blockedCommand(raw: string, block: Block): string | undefined {
-  const command = raw.normalize('NFC')
+  // `~u/x` is the home folder too, where the person is `u`.
+  const user = block.home === undefined ? undefined : norm(block.home).split('/').at(-1)
+  const command = raw.normalize('NFC').replace(/(^|[\s=:(,;|&<>])~([\w.-]+)(?=\/)/g, (all, before: string, name: string) => (fold(name) === user ? `${before}~` : all))
+  const secret = printedSecret(command)
+  if (secret) return secret
   const bare = command.replace(/["'`]/g, '')
   // The macOS keychain, where Claude Code keeps its login.
   const keychain = /(?:^|[\s;|&(/])security\s+(?:-\S+\s+)*(find-(?:generic|internet)-password)\b/.exec(bare.replace(/\\\r?\n/g, ' '))
@@ -344,7 +435,25 @@ function blockedCommand(raw: string, block: Block): string | undefined {
       if (there) return there
     }
   }
+  // Bash drops a backslash outside quotes: `.e\\nv` is `.env`.
+  for (const word of command.split(/[\s;|&<>()=]+/)) {
+    const hit = word.includes('\\') && !/["'`]/.test(word) ? blockedPart(word.replace(/\\(?=.)/g, ''), block) : undefined
+    if (hit) return hit
+  }
   return blockedSpread(command, block)
+}
+
+/** Variables that hold a login: Ajou's key, or the person's own Claude account. */
+const SECRET = 'BAZE_API_KEY|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_OAUTH_TOKEN'
+const PRINTS = new RegExp(`^(?:(?:echo|printf|write-(?:output|host))\\b.*(?:\\$\\{?(?:env:)?|%)(${SECRET})\\b|printenv\\s+(?:\\S+\\s+)*(${SECRET})\\b|(?:get-content|gc|cat|type|get-item|gi|ls|dir|get-childitem|gci)\\s+env:[\\\\/]?(${SECRET})\\b)`, 'is')
+
+/** The login a command writes out. One that only uses it, as in `curl -H "x-api-key: $ANTHROPIC_API_KEY"`, passes. */
+function printedSecret(command: string): string | undefined {
+  for (const part of command.split(/[;|&\n(`]+/)) {
+    const m = PRINTS.exec(part.trim().replace(/["']/g, ''))
+    if (m) return `환경 변수 ${(m[1] ?? m[2] ?? m[3])!.toUpperCase()}`
+  }
+  return undefined
 }
 
 /** The path in git's `HEAD:.env`. A drive's colon is none, nor is one in `{a:.b}`. */
@@ -424,7 +533,7 @@ function blockedSpread(command: string, block: Block): string | undefined {
       const at = i ? here : block
       for (const w of spreadWord(word)) {
         if (/^[a-z]+:\/\//i.test(w)) continue
-        for (const part of [w, /^[^=\s]+=(.+)$/s.exec(w)?.[1], afterColon(w)]) {
+        for (const part of [w, /^[^=\s]+=(.+)$/s.exec(w)?.[1], afterColon(w), /^(?:[^=\s]+=)?@(.+)$/s.exec(w)?.[1]]) {
           const hit = part && blockedPart(part, at)
           if (hit) return hit
         }

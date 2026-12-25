@@ -37,7 +37,7 @@ jobs:
       # Only the engine-free module: register.ts needs the engine's own types,
       # which are not ours to commit. Check it locally against them.
       - name: Type-check the engine-free modules
-        run: npx -y -p typescript@${TYPESCRIPT_VERSION} tsc --noEmit --strict --noUncheckedIndexedAccess --target es2023 --lib es2023 mod/hooks/carry.ts mod/hooks/credit.ts mod/hooks/gateway.ts mod/hooks/guard.ts mod/hooks/memory.ts mod/hooks/mode.ts mod/hooks/models.ts mod/hooks/scan.ts mod/hooks/view.ts
+        run: npx -y -p typescript@${TYPESCRIPT_VERSION} tsc --noEmit --strict --noUncheckedIndexedAccess --target es2023 --lib es2023,dom mod/hooks/carry.ts mod/hooks/credit.ts mod/hooks/gateway.ts mod/hooks/guard.ts mod/hooks/memory.ts mod/hooks/mode.ts mod/hooks/models.ts mod/hooks/scan.ts mod/hooks/view.ts
 
   mod:
     name: Mod (validate + UI + e2e on fake servers)

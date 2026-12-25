@@ -70,6 +70,7 @@
 
 ### 3.3 키
 
+- 키는 BAZE의 서버(`https`의 `mindlogic.ai`, `baze.co`)와 이 컴퓨터(`localhost`)로만 보낸다. 다른 주소면 켜지 않고 이유를 알린다.
 - 기본: `~/.baze/credentials.json`의 `api_key`, `host`를 읽는다(`$.fs`). baze login을 한 번 했으면 끝이다.
 - 대안: `BAZE_API_KEY` 환경 변수. baze login 없이도 쓸 수 있고, 있으면 파일보다 먼저 쓴다.
 - 키는 모드 코드·로그·상태값에 남기지 않는다. 로그에는 앞 4자만.
@@ -78,7 +79,7 @@
 
 Claude Code는 다른 조직에서 쓰던 대화를 이으려는 요청을 403으로 거절할 수 있다(공식 문서, 실제로 1번 겪음). 의도된 제한이므로 기록이나 thinking을 지워 피하지 않는다.
 
-- **기억:** 메인 대화가 Ajou의 답을 받으면 세션 ID를 `$.store`에 적는다(최근 200개, 60일). 이어 연 대화도 알아본다. 서브에이전트는 메모리에만 둔다.
+- **기억:** 메인 대화가 Ajou의 답을 받으면 세션 ID를 `$.store`에 적는다(최근 200개, 60일). 이어 연 대화도 알아본다. 첫 요청과 첫 답의 해시도 함께 적어, 세션 ID가 새로 생기는 복제본(`/branch`, `--fork-session`)을 알아본다. 서브에이전트는 메모리에만 둔다.
 - **떨어지기 전:** 잔액이 200 아래이거나 최근 두 턴 중 많이 쓴 쪽의 2배 아래이면 대화마다 한 번 토스트로 알리고 패널에 띄운다. `max_tokens` 선예약액으로 계산하지 않는 이유는, 2026-12-24 실제 실행에서 잔액이 35까지 내려간 뒤 0이 되어 선예약이 문서대로 걸리는지 확실하지 않기 때문이다.
 - **떨어진 뒤:** 원래 요청을 개인 계정으로 한 번 보낸다. 403이 오면 그 오류 대신 새 대화를 열라는 안내를 400으로 답한다. 엔진 요청의 오류 본문은 훅이 읽을 수 없어 이유는 "보입니다"로 적는다. Ajou의 답을 받은 적이 없는 대화의 403은 그대로 둔다.
 - **끄기와 모드 변경:** 같은 일이 생길 수 있어 그때도 알린다.
@@ -92,7 +93,7 @@ Claude Code는 다른 조직에서 쓰던 대화를 이으려는 요청을 403�
 - **내용:** 사용자의 요청(처음 하나와 최근 9개, 각 1,000자), 마지막 답(4,000자), 고친 파일(30개). 모델에게 쓰게 하지 않는다. 대화 전체를 다시 읽는 비용이 들고, 크레딧이 떨어진 뒤에는 못 쓴다.
 - **차단 경로:** 그 대화가 차단 경로나 커넥터를 썼으면 마지막 답을 뺀다. 새 대화가 Ajou로 갈 수 있기 때문이다. 켜진 상태면 패널에 Ajou로 전송된다고 적는다.
 - **두는 곳:** `$.store`에 프로젝트마다 하나, 7일. 입력창에 넣거나 지우면 없앤다.
-- **쓰는 때:** 새 대화의 패널에서 누르면 `$.prompt.fill`로 쓰던 글 뒤에 붙인다. 보내는 것은 사용자다. 끊긴 대화가 있으면 새 대화를 열 때 한 번 토스트로 알린다. 대화를 자동으로 바꾸는 `$.session.load`는 터미널에서만 되고 사용자가 모르게 대화가 바뀌어 쓰지 않는다.
+- **쓰는 때:** 새 대화의 패널에서 누르면 `$.prompt.fill`로 쓰던 글 뒤에 붙인다. 보내는 것은 사용자다. 끊긴 대화가 있으면 새 대화를 열 때(`/clear` 포함) 한 번 토스트로 알린다. 대화를 자동으로 바꾸는 `$.session.load`는 터미널에서만 되고 사용자가 모르게 대화가 바뀌어 쓰지 않는다.
 
 ## 4. 맥락: baze.md
 
@@ -103,7 +104,7 @@ Ajou 요청에서만 전역 CLAUDE.md를 빼고, 그 자리에 Ajou용 규칙을
 - 주입 위치: 요청 본문의 system 끝에 text 블록 하나(공통 → 프로젝트 순). 앞쪽 캐시 지점은 그대로 둔다. 파일을 고치지 않는다.
 - 요청마다 새로 읽어서 고치면 바로 반영된다. 합쳐서 16,000자가 넘으면 뒤를 자른다.
 - 개인 계정으로 가는 요청에는 넣지 않는다. `/bhop status`가 두 파일이 있는지 보여준다.
-- 제거 대상은 `~/.claude/CLAUDE.md` 블록과 그 import. 프로젝트 CLAUDE.md와 스킬은 유지한다. 블록의 끝은 엔진이 다음 파일에 붙이는 알려진 제목(`(project instructions…)`, `(user's private…)`, `(user's auto-memory…)`)이나 줄 처음의 `</system-reminder>`로 본다. 블록 안에 비슷한 줄이 있어도 거기서 끊지 않고, 엔진이 제목을 바꾸면 덜 지우는 대신 더 지운다. 제목 줄을 그대로 옮겨 적은 지침은 구분하지 못한다.
+- 제거 대상은 `~/.claude/CLAUDE.md` 블록과 그 import. 표시뿐 아니라 경로로도 찾는다. 설정 폴더(`CLAUDE_CONFIG_DIR`)를 옮기면 2.1.337은 홈의 이 파일을 프로젝트 지침으로 표시한다. 프로젝트 CLAUDE.md와 스킬은 유지한다. 블록의 끝은 엔진이 다음 파일에 붙이는 알려진 제목(`(project instructions…)`, `(user's private…)`, `(user's auto-memory…)`)이나 줄 처음의 `</system-reminder>`로 본다. 블록 안에 비슷한 줄이 있어도 거기서 끊지 않고, 엔진이 제목을 바꾸면 덜 지우는 대신 더 지운다. 제목 줄을 그대로 옮겨 적은 지침은 구분하지 못한다.
 
 예시:
 ```markdown
@@ -119,8 +120,8 @@ Ajou 요청에서만 전역 CLAUDE.md를 빼고, 그 자리에 Ajou용 규칙을
 - 크레딧이 소진된 동안에는 차단 경로를 쓸 수 있다. 그래서 잔액이 회복되면 대화를 다시 검사하고, 차단 경로를 썼으면 꺼 둔 채 패널에서 묻는다(0.5.1).
 - **첫 요청 비용**(0.7.0): 메인 대화를 Ajou로 처음 보내면 캐시가 없어 대화 전체를 새로 쓴다. 켤 때, 켠 채로 `ajou-first`로 바꿀 때, 잔액 회복 뒤 돌아갈 때 대화의 토큰 수에 그 모델의 캐시 쓰기 단가(5분~1시간)를 곱해, 높은 쪽이 400크레딧 이상이면 패널에서 묻는다. 단가를 모르면 10만 토큰부터 묻는다. 토큰 수는 마지막 응답 기준이다. Ajou로 쓰다가 오래 쉬어 캐시가 사라진 때나 도중에 모델을 바꾼 때는 묻지 않는다.
 - `baze.md`가 차단 경로로 이어지는 링크이거나, 프로젝트 `baze.md`가 프로젝트 밖으로 이어지는 링크이면 보내지 않는다(0.5.1).
-- 못 막는 것: `grep -r`처럼 파일을 짚지 않는 셸 명령, 다른 변수에 담은 경로, 하드 링크. 실수를 막는 장치이지 샌드박스가 아니다.
-- 차단 경로: 기본(`.env`, `.env.*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.tfstate`, `*.tfstate.*`, `.npmrc`, `.netrc`, `_netrc`, `.pypirc`, `.git-credentials`, `id_rsa*`, `id_ed25519*`, `~/.ssh`, `~/.aws`, `~/.kube`, `~/.gnupg`, `~/.docker/config.json`, `~/.config/gh`, `~/AppData/Roaming/GitHub CLI`, `~/.baze`, `~/.bhop/blocked`, `~/.claude/.credentials.json`, `~/.claude/CLAUDE.md`, `~/.claude/rules`, `~/.claude.json`, `~/.claude/projects/*/memory`) + `~/.bhop/blocked`에 적은 것(한 줄에 하나, `/`가 있으면 그 경로와 아래 전부, 상대 경로는 지금 프로젝트 폴더 기준, `/`가 없으면 파일 이름 패턴, `#` 주석).
+- 못 막는 것: `grep -r`처럼 파일을 짚지 않는 셸 명령, 다른 변수에 담은 경로, `docs/*/a.md`처럼 막힌 폴더를 글로브로 지나는 경로, `env`처럼 환경 변수를 모두 출력하는 명령, 하드 링크. `BAZE_API_KEY`나 `ANTHROPIC_API_KEY` 같은 로그인 변수를 이름으로 출력하는 명령은 거절하고, 쓰기만 하는 명령은 통과시킨다. 실수를 막는 장치이지 샌드박스가 아니다.
+- 차단 경로: 기본(`.env`, `.env.*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.tfstate`, `*.tfstate.*`, `.npmrc`, `.netrc`, `_netrc`, `.pypirc`, `.git-credentials`, `*.ppk`, `*.p8`, `*.jks`, `*.keystore`, `*.kdbx`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `id_dsa*`, `.pgpass`, `.htpasswd`, `.vault-token`, `.dockercfg`, `credentials.json`, `client_secret*.json`, `service-account*.json`, `service_account*.json`, `secrets.toml`, `.bash_history`, `.zsh_history`, `ConsoleHost_history.txt`, `~/.ssh`, `~/.aws`, `~/.kube`, `~/.gnupg`, `~/.docker/config.json`, `~/.config/gh`, `~/AppData/Roaming/GitHub CLI`, `~/.azure`, `~/.config/gcloud`, `~/AppData/Roaming/gcloud`, `~/.cargo/credentials.toml`, `~/.codex/auth.json`, `~/.gemini/oauth_creds.json`, `~/.baze`, `~/.bhop/blocked`, `~/.claude/.credentials.json`, `~/.claude/CLAUDE.md`, `~/.claude/rules`, `~/.claude.json`, `~/.claude/projects/*/memory`) + `~/.bhop/blocked`에 적은 것(한 줄에 하나, `/`가 있으면 그 경로와 아래 전부, 상대 경로는 지금 프로젝트 폴더 기준, `/`가 없으면 파일 이름 패턴, `*`·`**`는 .gitignore처럼, 따옴표와 줄 끝 `# 설명` 허용, UTF-8이나 UTF-16). 홈의 목록은 `BHOP_DIR`를 옮겨도 함께 읽는다.
 - `~/.claude` 전체는 막지 않는다. 엔진이 긴 도구 결과를 `~/.claude/projects`에 저장하고 메인이 다시 읽는다. 프로젝트 자신의 `.claude/CLAUDE.md`도 막지 않는다. macOS 키체인을 읽는 `security find-generic-password`와 `find-internet-password`는 거절한다.
 - `BAZE_CONFIG_DIR`, `BHOP_DIR`, `CLAUDE_CONFIG_DIR`로 옮긴 폴더에서도 키 폴더, `blocked` 파일, 위의 Claude 파일을 막는다. 거절 문구에는 경로 대신 변수 이름을 적는다. 키 폴더가 프로젝트를 품고 있으면 `credentials.json`만 막는다.
 - ON이고 Ajou로 보내는 중에는 `tool.call` 훅이 차단 경로를 다루는 도구 호출을 거절한다. 도구 이름과 상관없이 경로 입력은 경로로, `command`는 명령에 적힌 경로·파일 이름으로 본다. 명령은 `cd`한 폴더, `\ `, `HEAD:.env`, `.env{,.local}`, `a,b`까지 풀어서 본다. 경로를 숨겨 읽는 우회까지 막는 샌드박스는 아니다.
@@ -246,7 +247,7 @@ ON/OFF는 모드와 따로 둔다. 모드는 `$.store`에 저장해 다음 세�
 
 **슬래시 명령**: `/bhop on`, `/bhop off`, `/bhop mode <이름>`, `/bhop model [이름]`, `/bhop scan|refactor|bugs|tests|docs|map [경로] [--changed[=기준]] [--fresh] [--yes]`, `/bhop forget [경로]`, `/bhop status`, `/bhop panel`
 
-설정은 `$.store`에 저장해 세션이 바뀌어도 유지된다. 세션별 ON/OFF는 `$.state`.
+설정은 `$.store`에 저장해 세션이 바뀌어도 유지된다. 세션별 ON/OFF는 `$.state`. `/clear`를 하면 `$.state`가 비어 OFF가 되고, `session.start`가 오지 않으므로 `session.load`에서 저장한 모드와 모델을 다시 불러온다. 불러오지 않으면 모드가 기본값인 「전부 Ajou」로 돌아간다.
 
 ## 7. 크레딧 사실
 
@@ -300,6 +301,8 @@ ON/OFF는 모드와 따로 둔다. 모드는 `$.store`에 저장해 다음 세�
 | 폴더 마켓플레이스 설치 | ✅ 별도 설정 폴더에서 등록·설치, 폴더를 직접 읽음 (2.1.354). ✅ GitHub에서 설치하고 켜서 요청이 나가는 것까지 (2.1.354 CLI, 깨끗한 설정, 2026-12-23) |
 | 필요 엔진 최소 버전 | ❌ (2.1.334·2.1.336 ✅, 2.1.319 ✗) |
 | CI에서 e2e (npm CLI 2.1.336, 가짜 서버) | ✅ 로컬 |
+| `/clear` 뒤에도 저장한 모드와 모델 유지, 복제한 대화 알아보기, 옛 엔진의 전역 지침 차단 (2.1.337과 2.1.355, 가짜 서버) | ✅ e2e. 실제 게이트웨이와 앱에서는 미확인 |
+| 키를 보낼 주소 제한, 차단 목록의 `*`·따옴표·설명·UTF-16, 기본 차단 추가 (2.1.355, 가짜 서버) | ✅ e2e, 시험 키트. 실제 게이트웨이와 앱에서는 미확인 |
 
 ## 10. 마일스톤
 
